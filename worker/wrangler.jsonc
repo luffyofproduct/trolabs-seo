@@ -1,0 +1,17 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "trolabs-seo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // agents/mcp/server uses AsyncLocalStorage.
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // Production: the Python apps sit behind one Fly.io app, one path prefix each.
+  // Local dev overrides these with localhost ports in .dev.vars.
+  "vars": {
+    "SERP_SCORE_URL": "https://trolabs-seo-backend.fly.dev/serp-score",
+    "KEYWORD_RESEARCH_URL": "https://trolabs-seo-backend.fly.dev/keyword-research",
+    "EMD_FINDER_URL": "https://trolabs-seo-backend.fly.dev/emd-finder"
+  }
+  // Secrets (set with `wrangler secret put`): MCP_TOKEN, BACKEND_TOKEN.
+}

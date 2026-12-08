@@ -1,0 +1,19 @@
+{
+  "name": "trolabs-seo",
+  "displayName": "TroLabsSEO",
+  "version": "0.2.0",
+  "description": "SERP scoring, keyword discovery and clustering, domain finding, and user research from your AI assistant.",
+  "author": {
+    "name": "TroLabs"
+  },
+  "keywords": [
+    "seo",
+    "serp",
+    "keyword-research",
+    "keyword-clustering",
+    "content-scoring",
+    "domains",
+    "user-research",
+    "audience-research"
+  ]
+}

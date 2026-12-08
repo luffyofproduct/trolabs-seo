@@ -1,0 +1,154 @@
+---
+name: user-research
+description: Research what real users of a topic want, what stops them, and what sets them off, then map it to the questions our content must answer. Takes an entity, a keyword, or a group of them; searches Google, forums, Reddit, YouTube and short video; reads the pages, watches the videos and reads the comments; extracts motivations, frictions and intrinsic nudges per user segment. Use when the user asks for user research, audience research, voice-of-customer, pain points, "what questions do people have about X", or wants content questions validated before briefing.
+---
+
+# User research
+
+## Goal
+
+A question map: the questions that, answered in our content, give validated value to the user. Every question traces back to a motivation, a friction or an intrinsic nudge that someone actually expressed, with the source to prove it.
+
+Two voices are read and kept apart:
+
+- **Creators**: authors of the pages and videos. What they chose to address tells you which needs they believe their audience has. This is reverse-engineered, so it is a hypothesis.
+- **Audience**: commenters, thread posters, repliers. They state their own needs in their own words. This is direct evidence and outranks the creator voice.
+
+## Inputs
+
+- One or more entities or keywords that name a thing or a topic. Ask if none were given.
+- Country and language. Default United States, English.
+- Depth. Default: up to 10 keywords, 10 pages, 10 threads, 8 videos. Raise it only if the user asks.
+- The project or site this is for, if any, so the questions can be judged for fit.
+
+The skill carries no knowledge of any niche, site or audience. Everything domain-specific comes from these inputs and from the evidence found. If the conversation holds research from another topic, do not carry its segments or findings over.
+
+## Tools
+
+- **SerpApi MCP**, tool `search` (`params.engine`, plus that engine's query field) and tool `extract` (`params.url`) for reading a page. Each `search` call costs 1 search. Engine schemas are at the resource `serpapi://engines/<engine>`; read one before first using that engine.
+  - `google` (`q`): organic results, `related_questions` (People Also Ask), `related_searches`.
+  - `google_forums` (`q`): forum and Reddit threads.
+  - `google_videos`, `google_short_videos` (`q`): video and short-video results across platforms.
+  - `youtube`, `youtube_video`, `youtube_video_transcript`: fallback only, when Monid is not connected or its quota is spent. Say so when used.
+- **Monid MCP** (`https://mcp.monid.ai/v1`, signed in through `/mcp`): the reader for Reddit, TikTok and YouTube. Use it first for all three.
+  - Free endpoints cover, per platform: Reddit search, subreddit posts, post, comments, user; TikTok search, video, comments, transcript; YouTube search, video, comments, transcript.
+  - Find the endpoint with the server's discover tool, check its input and its price with inspect, then run it. Discover and inspect cost nothing.
+  - Free tier: 50 calls an hour and 200 a day across the three platforms, up to 50 comments per call. Count calls as you go.
+  - Keep search queries to one to three words; longer ones often return nothing. A comments call can return fewer comments than the thread holds; say how many were read.
+  - Run only endpoints priced at $0.00. If the free quota runs out or only a paid endpoint fits, stop and ask; never spend from the wallet unasked.
+- **Keywords Everywhere MCP**. Costs one credit per keyword returned, so set `num` deliberately.
+  - `get_related_keywords` (`keyword`, `num`): related keyword suggestions.
+  - `get_pasf_keywords` (`keyword`, `num`): People Also Search For.
+  - `get_keyword_data` (`kw` list of up to 100, `country`, `currency`): volume, CPC, competition and trend.
+  - `get_credit_balance`: free; call it before a large lookup.
+- **`agent-browser`** (CLI, with its own skill; read that first): for anything the APIs cannot read. Forum threads, review pages, Instagram, videos with no transcript, pages that block `extract`. Reddit and Quora block it; do not retry them there or try to get round the block.
+
+Setup, once per machine: `SERPAPI_API_KEY` and `KEYWORDS_EVERYWHERE_API_KEY` set in the shell that starts Claude Code; Monid signed in through `/mcp`; `agent-browser` installed.
+
+If a server is missing, say which one and what the run loses without it. Do not substitute a different search tool silently.
+
+## Definitions
+
+Use these meanings. Do not swap in looser ones.
+
+### Motivation
+
+The truth of what gets someone to consider a product or an action. It is constant and usually static. Establish whether it is present or absent from evidence; never assume it, which is the usual mistake.
+
+To identify a motivation and rank it against the others:
+
+- What is the job (the task, the thing to get done)?
+- How important is the job?
+- How urgent is the job?
+- What else is more urgent or more important to this person?
+- What are the benefits of action?
+- What are the consequences of inaction?
+- How good is the alternative?
+
+### Friction
+
+Whatever is stopping people from doing the thing. The aim is to reduce it.
+
+To identify a friction and rank it against the others:
+
+- Do I understand this?
+- When do I need to make a decision?
+- How complex is the decision?
+- What is the cost of making the wrong decision?
+- Do I understand what my very next action is?
+- How difficult is it to initiate that action?
+- How difficult do I think it is to complete that action?
+- What else is going on in my life, in my work, in front of me?
+- What do I stand to lose?
+- How inconsistent is this with my expectations, habits or experiences?
+- How much thought do I need to put into this before initiating action?
+
+### Intrinsic nudge
+
+Also called the struggling moment, trigger, prompt or awareness. A nudge that comes from within the person: a personal motivation, a habit, a self-imposed rule. It is the moment that makes them go looking now, as opposed to the motivation, which was there all along.
+
+### Segments
+
+The user in any domain is never one person. Different groups feel different needs at different strengths: someone starting out and someone returning, the person who pays and the person who uses, someone deciding for themselves and someone deciding for others. Let segments come out of the evidence (who is speaking, what situation they describe). Do not invent them up front, and do not average across them.
+
+## Steps
+
+1. **Expand the keywords.** Call `get_related_keywords` and `get_pasf_keywords` on each input (default `num: 20`), then `get_keyword_data` on the combined list. Drop off-topic and near-duplicate keywords. Keep the top keywords by volume up to the depth limit, making sure every input entity is still represented. Before spending, tell the user how many keywords will be looked up.
+
+2. **Discover sources.** State the planned number of SerpApi searches first; get agreement if it is over 50. For each kept keyword:
+   - `google`: keep the organic URLs, and record every `related_questions` and `related_searches` entry as audience evidence.
+   - `google_forums`: keep the threads.
+   - Monid search on Reddit, YouTube and TikTok. `google_short_videos` adds Shorts and Reels.
+
+   Then go where this topic's audience actually talks, which differs by domain: review sites and marketplaces for products, Q&A sites and niche forums for technical or professional topics, map and directory reviews for local services. Find them with `google` queries (a `site:` filter, or the keyword plus "reviews" or "forum"). Reviews count as audience voice.
+
+   Deduplicate into one source list with: URL, platform, type (page, thread, video), the keyword that found it. Prefer sources with visible discussion (comment counts, reply counts) over ones with none, and trim to the depth limit. Show the list.
+
+3. **Read creator content.**
+   - Pages: `extract`. Fall back to `agent-browser` if blocked.
+   - Videos: transcript first (Monid for YouTube and TikTok). Then watch in `agent-browser` when there is no transcript, or when the video shows more than it says (demos, on-screen text, before-and-after): play it, screenshot at intervals, read captions and on-screen text. Say which videos were watched and which were read from transcript only.
+
+   For each source, note what the creator is addressing: the motivations they appeal to, the frictions they try to remove, the nudges they speak to ("if you've ever..."). Headings, hooks, the first 30 seconds and the promises in titles are the strongest signals.
+
+4. **Read the audience.**
+   - Reddit, YouTube, TikTok: the post and its comments from Monid, paging while they stay on-topic.
+   - Other forums and review pages: open in `agent-browser` and read the post, comments and replies.
+
+   For each comment worth keeping, record the quote, who seems to be speaking (the segment clues), and the upvote or like count. Note questions that got no answer, and answers the asker pushed back on: both are unmet needs.
+
+5. **Extract.** Turn each piece of evidence into one or more items:
+   `type` (motivation, friction, nudge) · `statement` in the user's terms · `segment` · `voice` (creator, audience) · `quote` · `source URL` · `explicit` or `inferred`.
+   Run the definition's questions against each item to rate it high, medium or low, and say in a few words why.
+
+6. **Canonicalise.** Merge items that say the same thing in different words into one canonical motivation, friction or nudge. Keep the count of independent sources and the best quotes. Keep segments separate when they experience the same thing differently.
+
+7. **Map to questions.** Write the question each canonical item puts to our content, phrased as the user would ask it. One item can raise several questions; several items can share one. Mark each question:
+   - `asked` (someone asked it outright) or `implied` (inferred from a need).
+   - `answered well`, `answered poorly` or `unanswered` in the content that already exists.
+
+   Rank by: audience evidence over creator-only, number of independent sources, the item's rating, then keyword volume where a keyword matches.
+
+## Output
+
+1. **Summary**: three to five sentences on who the users are and where the strongest unmet needs sit.
+2. **Segments**: each with a one-line description and the evidence that it exists.
+3. **Motivations**, **Frictions**, **Intrinsic nudges**: one table each.
+   `canonical statement` · `segments` · `rating` · `voice` · `sources` · `best quote`.
+4. **Question map**, the main deliverable:
+   `question` · `answers which item` · `type` · `segments` · `asked / implied` · `how well existing content answers it` · `sources` · `related keyword and volume`.
+5. **Gaps**: questions the audience raises that no creator answers, and needs creators assume that no audience member voices.
+6. **Sources**: every URL read, with platform, how it was read (extract, transcript, watched, browser), and what was skipped or blocked.
+7. **Spend**: SerpApi searches, keyword credits and Monid calls used.
+
+Offer to run `keyword-map` or `serp-brief` on the top questions.
+
+## Don't
+
+- Don't assume a motivation. No evidence, no row.
+- Don't present an inferred item as something a user said. Keep `explicit` and `inferred` apart, and `creator` and `audience` apart.
+- Don't invent quotes, counts or volumes. Quote exactly, link the source, and leave a cell empty when there is no data.
+- Don't blend segments into one average user.
+- Don't bring in assumptions about the domain from memory or from another project. If the evidence doesn't show it, it isn't in the report.
+- Don't count one thread's echo as many sources: several comments under one post are one source with several voices.
+- Don't reuse creators' wording in the question map. The questions are for our own content.
+- Don't post, comment, vote or log in anywhere. Read only.
