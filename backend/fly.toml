@@ -1,0 +1,32 @@
+# Fly.io backend for TroLabsSEO: serp-score, keyword-research and emd-finder
+# in one machine behind Caddy. Deploy with ./deploy.sh, not `fly deploy`.
+app = "example-backend"
+primary_region = "iad"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  # The machine sleeps when idle and wakes on the next request, so it is only
+  # billed while in use. A job dies if nothing polls it for several minutes.
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+
+  [[http_service.checks]]
+    method = "GET"
+    path = "/healthz"
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+
+[[vm]]
+  cpu_kind = "shared"
+  cpus = 2
+  memory = "4gb"
+
+[mounts]
+  source = "trolabs_data"
+  destination = "/data"

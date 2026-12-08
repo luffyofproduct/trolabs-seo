@@ -1,0 +1,32 @@
+{
+	auto_https off
+	admin off
+}
+
+:8080 {
+	# `route` keeps these in written order, so the token check always runs
+	# before any proxying.
+	route {
+		# Unauthenticated liveness probe for Fly.
+		respond /healthz "ok" 200
+
+		@unauthorized not header Authorization "Bearer {$BACKEND_TOKEN}"
+		respond @unauthorized "Unauthorized" 401
+
+		handle_path /serp-score/* {
+			reverse_proxy 127.0.0.1:8765
+		}
+		handle_path /keyword-research/* {
+			reverse_proxy 127.0.0.1:7070 {
+				flush_interval -1
+			}
+		}
+		handle_path /emd-finder/* {
+			reverse_proxy 127.0.0.1:6060 {
+				flush_interval -1
+			}
+		}
+
+		respond "Not found" 404
+	}
+}

@@ -1,0 +1,13 @@
+{
+  "name": "trolabs-seo",
+  "owner": { "name": "TroLabs" },
+  "description": "TroLabsSEO plugin marketplace.",
+  "plugins": [
+    {
+      "name": "trolabs-seo",
+      "source": "./plugin",
+      "description": "SERP scoring, keyword discovery and clustering, and domain finding, with workflows that chain them.",
+      "category": "SEO"
+    }
+  ]
+}

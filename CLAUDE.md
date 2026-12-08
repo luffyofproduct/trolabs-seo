@@ -1,0 +1,60 @@
+# trolabs-seo
+
+The umbrella over the standalone SEO apps: one MCP gateway and one Claude Code plugin in front of `serp-score`, `keyword-research` and `emd-finder`. The apps stay in their own repos, unmodified and domain-neutral; this repo only fronts and packages them.
+
+For workspace-wide context, see `~/.claude/CLAUDE.md`.
+
+## Layout
+
+```
+worker/    Cloudflare Worker: the MCP gateway (TypeScript)
+  src/index.ts     auth (Bearer MCP_TOKEN) + MCP handler at /mcp
+  src/tools.ts     the MCP tools; each one maps to an app route
+  src/backend.ts   HTTP helpers for reaching the apps
+  dev/serve.mjs    runs the Worker under Node for local testing
+backend/   Fly.io packaging for the Python apps
+  Dockerfile       one image, one virtualenv per app, apps unmodified
+  Caddyfile        :8080, checks BACKEND_TOKEN, routes /<app>/* to each app
+  start.sh         entrypoint: links app state to the /data volume, starts everything
+  deploy.sh        stages each app's git HEAD into .build/, then `fly deploy`
+plugin/    the Claude Code plugin: manifest, .mcp.json, skills/
+.claude-plugin/marketplace.json   makes this repo installable as a plugin marketplace
+```
+
+## How a call flows
+
+```
+Claude Code → plugin .mcp.json → Worker /mcp → Caddy on Fly → app on its usual port
+```
+
+Long work (discovery, clustering, domain finding) is a job: a start tool returns a `job_id` and `get_job` polls the app's `/api/jobs/{id}/result`. `serp-score` tools are forwarded to its own `/mcp` endpoint.
+
+## Running locally
+
+Start the apps on their usual ports (8765, 7070, 6060), then:
+
+```bash
+cd worker && npm run dev:node     # http://localhost:8787/mcp
+```
+
+`wrangler dev` needs macOS 13.5+; on older macOS use `dev:node`, which bundles the same code and runs it under Node. `worker/.dev.vars` (gitignored) holds the local URLs and the dev `MCP_TOKEN`.
+
+## Configuration
+
+| Where | Name | Purpose |
+|---|---|---|
+| Worker var | `SERP_SCORE_URL`, `KEYWORD_RESEARCH_URL`, `EMD_FINDER_URL` | Base URL of each app |
+| Worker secret | `MCP_TOKEN` | Token MCP clients must present |
+| Worker secret + Fly secret | `BACKEND_TOKEN` | Shared secret between the Worker and Caddy |
+| Fly secret | `SERPAPI_API_KEY`, `GOOGLE_NL_API_KEY`, `KEYWORDS_EVERYWHERE_API_KEY` | The apps' data API keys |
+| Client env | `TROLABS_SEO_URL`, `TROLABS_SEO_TOKEN` | Read by `plugin/.mcp.json`; URL defaults to localhost:8787 |
+| Client env | `SERPAPI_API_KEY`, `KEYWORDS_EVERYWHERE_API_KEY` | Read by `plugin/.mcp.json` for the `serpapi` and `keywords-everywhere` servers, which the `user-research` skill calls directly |
+| Client sign-in | Monid (`/mcp` → `monid` → Authenticate) | Free Reddit, TikTok and YouTube reads for `user-research`; keep the wallet unfunded |
+
+## Rules
+
+- Adding a tool: add the route to the app in its own repo first, then one `registerTool` block in `worker/src/tools.ts`. State the credit cost in the tool description.
+- Never pass an app's response through unfiltered if it can contain a secret (SerpAPI's account payload includes the API key; `get_credits` whitelists fields).
+- Skills name tools and describe the workflow and the output. Keep them short; they are prompts.
+- `user-research` is the one skill that does not go through the gateway: it calls the SerpApi, Keywords Everywhere and Monid servers directly, plus the `agent-browser` CLI.
+- `content-pipeline` is not wired in yet. It keeps runs and projects on disk, so hosting it needs its own design.

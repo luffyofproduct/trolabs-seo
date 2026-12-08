@@ -1,0 +1,29 @@
+{
+  "mcpServers": {
+    "trolabs-seo": {
+      "type": "http",
+      "url": "${TROLABS_SEO_URL:-http://localhost:8787}/mcp",
+      "headers": {
+        "Authorization": "Bearer ${TROLABS_SEO_TOKEN}"
+      }
+    },
+    "serpapi": {
+      "type": "http",
+      "url": "https://mcp.serpapi.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${SERPAPI_API_KEY}"
+      }
+    },
+    "keywords-everywhere": {
+      "type": "http",
+      "url": "https://mcp.keywordseverywhere.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${KEYWORDS_EVERYWHERE_API_KEY}"
+      }
+    },
+    "monid": {
+      "type": "http",
+      "url": "https://mcp.monid.ai/v1"
+    }
+  }
+}
