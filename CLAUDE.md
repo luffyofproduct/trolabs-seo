@@ -48,8 +48,7 @@ cd worker && npm run dev:node     # http://localhost:8787/mcp
 | Worker secret + Fly secret | `BACKEND_TOKEN` | Shared secret between the Worker and Caddy |
 | Fly secret | `SERPAPI_API_KEY`, `GOOGLE_NL_API_KEY`, `KEYWORDS_EVERYWHERE_API_KEY` | The apps' data API keys |
 | Client env | `TROLABS_SEO_URL`, `TROLABS_SEO_TOKEN` | Read by `plugin/.mcp.json`; URL defaults to localhost:8787 |
-| Client env | `SERPAPI_API_KEY`, `KEYWORDS_EVERYWHERE_API_KEY` | Read by `plugin/.mcp.json` for the `serpapi` and `keywords-everywhere` servers, which the `user-research` skill calls directly |
-| Client sign-in | Monid (`/mcp` → `monid` → Authenticate) | Free Reddit, TikTok and YouTube reads for `user-research`; keep the wallet unfunded |
+| Client env | `SERPAPI_API_KEY`, `KEYWORDS_EVERYWHERE_API_KEY`, `MONID_API_KEY` | Read by `plugin/.mcp.json` for the `serpapi`, `keywords-everywhere` and `monid` servers, which the `user-research` skill calls directly. Monid's Reddit, TikTok and YouTube reads are free; the skill caps every run at $0 unless a spend is approved |
 
 ## Rules
 

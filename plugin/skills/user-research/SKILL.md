@@ -30,12 +30,14 @@ The skill carries no knowledge of any niche, site or audience. Everything domain
   - `google_forums` (`q`): forum and Reddit threads.
   - `google_videos`, `google_short_videos` (`q`): video and short-video results across platforms.
   - `youtube`, `youtube_video`, `youtube_video_transcript`: fallback only, when Monid is not connected or its quota is spent. Say so when used.
-- **Monid MCP** (`https://mcp.monid.ai/v1`, signed in through `/mcp`): the reader for Reddit, TikTok and YouTube. Use it first for all three.
+- **Monid MCP** (`https://mcp.monid.ai/v1`): the reader for Reddit, TikTok and YouTube. Use it first for all three.
   - Free endpoints cover, per platform: Reddit search, subreddit posts, post, comments, user; TikTok search, video, comments, transcript; YouTube search, video, comments, transcript.
-  - Find the endpoint with the server's discover tool, check its input and its price with inspect, then run it. Discover and inspect cost nothing.
+  - Find the endpoint with `monid_discover`, check its input and price with `monid_inspect`, then call `monid_run`. Discover and inspect cost nothing. The free endpoints are provider `sft`, paths `/free/<platform>/<action>`.
   - Free tier: 50 calls an hour and 200 a day across the three platforms, up to 50 comments per call. Count calls as you go.
-  - Keep search queries to one to three words; longer ones often return nothing. A comments call can return fewer comments than the thread holds; say how many were read.
-  - Run only endpoints priced at $0.00. If the free quota runs out or only a paid endpoint fits, stop and ask; never spend from the wallet unasked.
+  - Keep search queries to one to three words; longer ones often return nothing.
+  - The free comment endpoints are shallow and do not page. Reddit: top comments down to two levels of replies, so long threads come back partial. TikTok: up to 20 top-level comments and no replies, only a reply count. Report how many comments were read against how many the thread has.
+  - Full threads need paid endpoints (Reddit comments with five reply levels; replies under one TikTok or YouTube comment), priced in fractions of a cent. When a thread that matters is cut short, name the endpoint and the estimated cost and ask.
+  - Pass `maxCost: 0` on every `monid_run` unless the user has approved a spend, and then pass the approved amount. If the free quota runs out or only a paid endpoint fits, stop and ask; never spend from the wallet unasked.
 - **Keywords Everywhere MCP**. Costs one credit per keyword returned, so set `num` deliberately.
   - `get_related_keywords` (`keyword`, `num`): related keyword suggestions.
   - `get_pasf_keywords` (`keyword`, `num`): People Also Search For.
@@ -43,7 +45,7 @@ The skill carries no knowledge of any niche, site or audience. Everything domain
   - `get_credit_balance`: free; call it before a large lookup.
 - **`agent-browser`** (CLI, with its own skill; read that first): for anything the APIs cannot read. Forum threads, review pages, Instagram, videos with no transcript, pages that block `extract`. Reddit and Quora block it; do not retry them there or try to get round the block.
 
-Setup, once per machine: `SERPAPI_API_KEY` and `KEYWORDS_EVERYWHERE_API_KEY` set in the shell that starts Claude Code; Monid signed in through `/mcp`; `agent-browser` installed.
+Setup, once per machine: `SERPAPI_API_KEY`, `KEYWORDS_EVERYWHERE_API_KEY` and `MONID_API_KEY` set in the shell that starts Claude Code (a Monid server added without a key signs in through `/mcp` instead); `agent-browser` installed. If a tool answers "invalid API key", the shell that launched Claude Code predates the keys: reload the shell profile and start Claude Code again.
 
 If a server is missing, say which one and what the run loses without it. Do not substitute a different search tool silently.
 
