@@ -102,7 +102,7 @@ The trap to avoid is the focusing illusion: nothing is as important as it seems 
 - Rank items against each other, never one at a time. The question is always "is this above or below that for this segment", using the motivation and friction questions above (importance, urgency, what else is more pressing, cost of inaction, cost of a wrong decision).
 - Weight what people raise unprompted over what they say in reply to a creator's prompt. A comment that brings up a problem the video never mentioned is stronger evidence than agreement with the video's own hook.
 - Record what the topic competes with in people's lives (work, exams, children, money, health) whenever they mention it. That is the rest of the stack.
-- Breadth beats volume: an item voiced in many independent sources outranks one repeated many times in a single thread. Likes and upvotes show agreement and break ties.
+- Breadth beats volume: an item voiced in many independent sources outranks one repeated many times in a single thread. Likes and upvotes show agreement and break ties. An independent source is one video's comment section, one thread, one review page or one search results page; fifty comments under one video count once. Count audience sources and creator sources separately, and say in the report what the count means.
 - Rank per segment first. An overall rank is a summary of the segment ranks, never a replacement for them.
 
 This is a rank inferred from what people said in public, not one they produced themselves. A true stack rank comes from asking the segment to order the list. Say so in the output, and hand over the statements in a form that could be put to real users.
@@ -142,6 +142,9 @@ This is a rank inferred from what people said in public, not one they produced t
 8. **Map to questions.** Write the question each ranked item puts to our content, phrased as the user would ask it. One item can raise several questions; several items can share one. Mark each `asked` (someone asked it outright) or `implied` (inferred from a need). The question map follows the stack rank: a question inherits the position of the item it answers.
 
 ## Output
+
+Deliver the report as a page, not as markdown. Where a tool for publishing Claude artifacts is available, publish it as an artifact (it starts private to the user) and give the link. Where there is none, write one self-contained HTML file. Either way, save the evidence items as a JSON file beside it. Ranked items read best as rows with the rank, the statement, a bar for the number of sources, the reason and a quote; keep tables for the question map and the source list.
+
 
 1. **Summary**: three to five sentences on who the users are and what sits at the top of their stacks.
 2. **Segments**: each with a one-line description and the evidence that it exists.
