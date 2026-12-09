@@ -117,7 +117,7 @@ How to form them:
 - Assign each piece of evidence by the need it expresses, not by who said it. One person can sit in more than one segment.
 - Test each one: do its members share the top of their stack, and does that top differ from the other segments'? Two segments with the same top are one segment. A segment that would not change what we write gets merged.
 - Keep the speaker's stated situation as a descriptor ("often said by people who ..."). It is useful colour and a clue to the need.
-- Prefer a few well-evidenced segments to many thin ones: usually four or six, so they fit a 2x2 or 3x2 grid. Do not pad to fill a grid or cut a real segment to fit one; three, five or seven is fine when the evidence says so.
+- Pick the two dimensions that best separate the needs you found, each with two or three categories, so the segments form a small matrix (2x2, 3x2 or 3x3). The usual pairing is the core need or job on one axis and either a category of need or distribution on the other. A segment is one cell. Prefer a few well-evidenced cells to many thin ones, and leave a cell empty when the evidence does not fill it.
 
 **These are hypotheses.** A handful of pages, videos and threads is a narrow window on a market. Present every segment as a hypothesis, with the evidence behind it, how confident you are, and what would confirm or break it. Do not write as if the market has been mapped. Do not invent segments up front, and do not average across them.
 
@@ -178,7 +178,14 @@ Deliver the report as a page, not as markdown. Where a tool for publishing Claud
 
 1. **Summary**: three to five sentences on who the users are and what sits at the top of their stacks.
 2. **Segment hypotheses**: `segment, named by its need` · `category of need` · `where they can be reached` · `who tends to be in it` (descriptors only) · `evidence` · `confidence, and what would confirm or break it`. Say plainly that these are hypotheses from a narrow sample.
-   Show them as a grid of equal boxes, one segment per box: 2x2 for four, 3x2 for six, and the nearest tidy grid otherwise. Each box holds the segment's name (its need), the top of its stack in a line or two, where its people can be reached, who tends to be in it, and its confidence. When two of the preferred dimensions really do organise the segments (for example category of need across and how they are reached down), label the rows and columns with them; never build the axes from traits. When no two dimensions fit, leave the grid unlabelled. On a narrow screen the boxes stack in one column.
+   Show them as a two-axis matrix, drawn as a grid of equal boxes with thin borders:
+   - **Each axis is one dimension.** Write the dimension's name as a small axis title: centred under the grid for the horizontal axis, and beside the grid, reading upwards, for the vertical one (for example "Core job to be done" across and "Distribution" down).
+   - **Category labels sit outside the boxes**: one under each column and one to the left of each row, in plain larger text. Nothing but the cell's mark goes inside a box.
+   - **Each box is one segment**, the meeting of its row and column. Put a large number in it. Number the cells in order of how strong the evidence and the need are, 1 first.
+   - **Mark an empty cell with a large X** in a muted red. It means no evidence of that combination was found in these sources, not that nobody is there; say so in the caption.
+   - **Below the matrix, a numbered key**: for each numbered cell, the segment's name (its need), the top of its stack in a line or two, where its people can be reached, who tends to be in it, and its confidence.
+   - Never build an axis from demographics, psychographics, personas or adoption stages. If only one usable dimension emerges, draw a single row and say that a second dimension was not supported by the evidence.
+   - On a narrow screen keep the matrix as a matrix and let it scroll sideways; the key stacks beneath.
 3. **Stack ranks, overall**: one ranked table each for motivations, frictions and intrinsic nudges.
    `rank` · `canonical statement` · `segments` · `why it sits here` · `voice` · `independent sources` · `best quote`.
 4. **Stack ranks, per segment**: for each segment, its top motivations, frictions and nudges in order, with what the topic competes with for that segment.
