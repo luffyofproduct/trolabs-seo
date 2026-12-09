@@ -174,8 +174,8 @@ Deliver the report as a page, not as markdown. Where a tool for publishing Claud
    Show them as a two-axis matrix, drawn as a grid of equal boxes with thin borders:
    - **Each axis is one dimension.** Write the dimension's name as a small axis title: centred under the grid for the horizontal axis, and beside the grid, reading upwards, for the vertical one (for example "Core job to be done" across and "Distribution" down).
    - **Category labels sit outside the boxes**: one under each column and one to the left of each row, in plain larger text. Nothing but the cell's mark goes inside a box.
-   - **Each box is one segment**, the meeting of its row and column. Put a large number in it. Number the cells in order of how strong the evidence and the need are, 1 first.
-   - **Mark an empty cell with a large X** in a muted red. It means no evidence of that combination was found in these sources, not that nobody is there; say so in the caption.
+   - **Each box is one segment**, the meeting of its row and column. Put a large number in it. Number the cells from the segment you judge biggest to the smallest, 1 first, going by how widely its need was voiced. Say in the caption that the numbers are a size estimate from this sample.
+   - **Leave a cell blank and lightly shaded** when no evidence of that combination was found. Do not put an X in it: in this style of matrix an X means "we will not target this", and which segments to target or skip is the user's decision, not the research's.
    - **Below the matrix, a numbered key**: for each numbered cell, the segment's name (its need), the top of its stack in a line or two, where its people can be reached, who tends to be in it, and its confidence.
    - Never build an axis from demographics, psychographics, personas or adoption stages. If only one usable dimension emerges, draw a single row and say that a second dimension was not supported by the evidence.
    - On a narrow screen keep the matrix as a matrix and let it scroll sideways; the key stacks beneath.
