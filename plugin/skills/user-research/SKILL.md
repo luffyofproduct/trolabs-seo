@@ -91,7 +91,35 @@ Also called the struggling moment, trigger, prompt or awareness. A nudge that co
 
 ### Segments
 
-The user in any domain is never one person. Different groups feel different needs at different strengths: someone starting out and someone returning, the person who pays and the person who uses, someone deciding for themselves and someone deciding for others. Let segments come out of the evidence (who is speaking, what situation they describe). Do not invent them up front, and do not average across them.
+The user in any domain is never one person, and segmenting is how you get to the core of what each group needs. Its purpose is focus: a good segmentation tells you which needs the content or product must meet and which trade-offs to make. A segment that would not change what you make is not worth drawing.
+
+**A segment is a group of people who share a need, not a group who share a trait.** Ask what problem or job brings this person to the topic, and group people by the answer.
+
+Traits are the wrong basis. The classic bad segmentation is a grid of them (teens, young adults and parents across regions; small, mid-size and large companies across sectors). A trait does not cause the need. Inside any one box the needs still differ widely: not all parents want the same thing, nor all teenagers, nor all small businesses. Traits describe who tends to turn up in a segment; they never define it.
+
+Avoid these bases as far as you can:
+
+- **Demographics**: age, gender, location, income, role, life stage, company size, sector.
+- **Psychographics**: attitudes, values, personality or lifestyle types.
+- **Composite personas**: an invented character ("Busy Aisha, 34") who bundles traits and needs that the evidence never showed together.
+- **Adoption-lifecycle labels**: innovators, early adopters, early majority, laggards. They sort people by when they adopt, not by what they need.
+
+Candidate dimensions, best first:
+
+1. **Need**: the specific problem the person is trying to solve.
+2. **Category of need**: the higher-level kind of problem, use case or solution wanted, when specific needs are too many or too thinly evidenced to stand alone.
+3. **Distribution**: how these people can be reached, such as where they search, where they gather and who they ask. Use it to split or describe a need-based segment, not in place of one.
+
+How to form them:
+
+- Start from the canonical needs, not from the people. Group the motivations, frictions and nudges that travel together: voiced by the same speakers, in the same threads, for the same reason.
+- Name each segment by its need, as "people who are trying to ..." or "people who cannot ...". If the natural name is a kind of person ("mothers", "students", "over-50s"), it is a trait; look for the need underneath, and expect that one trait hides several needs and one need spans several traits.
+- Assign each piece of evidence by the need it expresses, not by who said it. One person can sit in more than one segment.
+- Test each one: do its members share the top of their stack, and does that top differ from the other segments'? Two segments with the same top are one segment. A segment that would not change what we write gets merged.
+- Keep the speaker's stated situation as a descriptor ("often said by people who ..."). It is useful colour and a clue to the need.
+- Prefer a few well-evidenced segments, usually three to seven, to many thin ones.
+
+**These are hypotheses.** A handful of pages, videos and threads is a narrow window on a market. Present every segment as a hypothesis, with the evidence behind it, how confident you are, and what would confirm or break it. Do not write as if the market has been mapped. Do not invent segments up front, and do not average across them.
 
 ### Stack rank
 
@@ -133,13 +161,15 @@ This is a rank inferred from what people said in public, not one they produced t
    For each comment worth keeping, record the quote, who seems to be speaking (the segment clues), the upvote or like count, whether it was unprompted or a reply to the creator's prompt, and anything the person says is competing for their time or attention.
 
 5. **Extract.** Turn each piece of evidence into one or more items:
-   `type` (motivation, friction, nudge) · `statement` in the user's terms · `segment` · `voice` (creator, audience) · `quote` · `source URL` · `explicit` or `inferred`.
+   `type` (motivation, friction, nudge) · `statement` in the user's terms · `situation` (what the speaker says about their own circumstances, if anything) · `voice` (creator, audience) · `quote` · `source URL` · `explicit` or `inferred`.
 
-6. **Canonicalise.** Merge items that say the same thing in different words into one canonical motivation, friction or nudge. Keep the count of independent sources and the best quotes. Keep segments separate when they experience the same thing differently.
+6. **Canonicalise.** Merge items that say the same thing in different words into one canonical motivation, friction or nudge. Keep the count of independent sources and the best quotes.
 
-7. **Stack rank.** For each segment, order its motivations, its frictions and its nudges from top to bottom, following the rules under "Stack rank". Give each position a one-line reason that compares it with its neighbours. Items only creators raise go at the bottom, marked unvalidated. Leave a segment's list short when the evidence is thin; do not pad it from other segments. Then write the overall rank for each type.
+7. **Hypothesise segments.** Follow "Segments": group the canonical needs that travel together, name each group by its need, and assign the evidence by the need expressed. For each segment note its category of need, where its people were found and could be reached, the situations its speakers describe, and your confidence.
 
-8. **Map to questions.** Write the question each ranked item puts to our content, phrased as the user would ask it. One item can raise several questions; several items can share one. Mark each `asked` (someone asked it outright) or `implied` (inferred from a need). The question map follows the stack rank: a question inherits the position of the item it answers.
+8. **Stack rank.** For each segment, order its motivations, its frictions and its nudges from top to bottom, following the rules under "Stack rank". Give each position a one-line reason that compares it with its neighbours. Items only creators raise go at the bottom, marked unvalidated. Leave a segment's list short when the evidence is thin; do not pad it from other segments. Then write the overall rank for each type.
+
+9. **Map to questions.** Write the question each ranked item puts to our content, phrased as the user would ask it. One item can raise several questions; several items can share one. Mark each `asked` (someone asked it outright) or `implied` (inferred from a need). The question map follows the stack rank: a question inherits the position of the item it answers.
 
 ## Output
 
@@ -147,7 +177,7 @@ Deliver the report as a page, not as markdown. Where a tool for publishing Claud
 
 
 1. **Summary**: three to five sentences on who the users are and what sits at the top of their stacks.
-2. **Segments**: each with a one-line description and the evidence that it exists.
+2. **Segment hypotheses**: `segment, named by its need` · `category of need` · `where they can be reached` · `who tends to be in it` (descriptors only) · `evidence` · `confidence, and what would confirm or break it`. Say plainly that these are hypotheses from a narrow sample.
 3. **Stack ranks, overall**: one ranked table each for motivations, frictions and intrinsic nudges.
    `rank` · `canonical statement` · `segments` · `why it sits here` · `voice` · `independent sources` · `best quote`.
 4. **Stack ranks, per segment**: for each segment, its top motivations, frictions and nudges in order, with what the topic competes with for that segment.
@@ -165,6 +195,8 @@ Offer to run `keyword-map` or `serp-brief` on the top questions.
 - Don't present an inferred item as something a user said. Keep `explicit` and `inferred` apart, and `creator` and `audience` apart.
 - Don't invent quotes, counts or volumes. Quote exactly, link the source, and leave a cell empty when there is no data.
 - Don't blend segments into one average user.
+- Don't define a segment by demographics, psychographics, a composite persona or an adoption-lifecycle label. Define it by the need, and keep traits as descriptors.
+- Don't present segments as a map of the market. They are hypotheses from a few sources.
 - Don't judge whether a need is already met, answered or covered by existing content. A handful of threads and pages cannot show what exists on the internet, so no "unanswered", "gap" or "nobody covers this" claims.
 - Don't rate items one at a time. Rank them against each other.
 - Don't bring in assumptions about the domain from memory or from another project. If the evidence doesn't show it, it isn't in the report.
