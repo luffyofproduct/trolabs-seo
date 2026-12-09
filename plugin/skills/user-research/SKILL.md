@@ -1,13 +1,13 @@
 ---
 name: user-research
-description: Research what real users of a topic want, what stops them, and what sets them off, then map it to the questions our content must answer. Takes an entity, a keyword, or a group of them; searches Google, forums, Reddit, YouTube and short video; reads the pages, watches the videos and reads the comments; extracts motivations, frictions and intrinsic nudges per user segment. Use when the user asks for user research, audience research, voice-of-customer, pain points, "what questions do people have about X", or wants content questions validated before briefing.
+description: Research what real users of a topic want, what stops them, and what sets them off, stack rank it, and map it to the questions our content must answer. Takes an entity, a keyword, or a group of them; searches Google, forums, Reddit, YouTube and short video; reads the pages, watches the videos and reads the comments; produces a stack rank of motivations, frictions and intrinsic nudges per user segment. Use when the user asks for user research, audience research, voice-of-customer, pain points, a stack rank of customer problems, "what questions do people have about X", or wants content questions validated before briefing.
 ---
 
 # User research
 
 ## Goal
 
-A question map: the questions that, answered in our content, give validated value to the user. Every question traces back to a motivation, a friction or an intrinsic nudge that someone actually expressed, with the source to prove it.
+Three stack ranks, per user segment: their motivations, their frictions and their intrinsic nudges, each ordered by how much it matters to them next to everything else they are dealing with. Then a question map built on those ranks: the questions that, answered in our content, give validated value to the user. Every row traces back to something someone actually expressed, with the source to prove it.
 
 Two voices are read and kept apart:
 
@@ -93,6 +93,20 @@ Also called the struggling moment, trigger, prompt or awareness. A nudge that co
 
 The user in any domain is never one person. Different groups feel different needs at different strengths: someone starting out and someone returning, the person who pays and the person who uses, someone deciding for themselves and someone deciding for others. Let segments come out of the evidence (who is speaking, what situation they describe). Do not invent them up front, and do not average across them.
 
+### Stack rank
+
+A stack rank gives each item a position in the user's own priority list, not a score for the item taken by itself. The idea comes from Customer Problem Stack Ranking (Shreyas Doshi): a problem can be real and still sit near the bottom of everything the person is carrying, and work aimed at a bottom-of-stack problem gets a tepid response however well it is done.
+
+The trap to avoid is the focusing illusion: nothing is as important as it seems while you are talking about it. Every source in this research is already about the topic, so each one makes its own subject look urgent. To zoom out:
+
+- Rank items against each other, never one at a time. The question is always "is this above or below that for this segment", using the motivation and friction questions above (importance, urgency, what else is more pressing, cost of inaction, cost of a wrong decision).
+- Weight what people raise unprompted over what they say in reply to a creator's prompt. A comment that brings up a problem the video never mentioned is stronger evidence than agreement with the video's own hook.
+- Record what the topic competes with in people's lives (work, exams, children, money, health) whenever they mention it. That is the rest of the stack.
+- Breadth beats volume: an item voiced in many independent sources outranks one repeated many times in a single thread. Likes and upvotes show agreement and break ties.
+- Rank per segment first. An overall rank is a summary of the segment ranks, never a replacement for them.
+
+This is a rank inferred from what people said in public, not one they produced themselves. A true stack rank comes from asking the segment to order the list. Say so in the output, and hand over the statements in a form that could be put to real users.
+
 ## Steps
 
 1. **Expand the keywords.** Call `get_related_keywords` and `get_pasf_keywords` on each input (default `num: 20`), then `get_keyword_data` on the combined list. Drop off-topic and near-duplicate keywords. Keep the top keywords by volume up to the depth limit, making sure every input entity is still represented. Before spending, tell the user how many keywords will be looked up.
@@ -116,31 +130,29 @@ The user in any domain is never one person. Different groups feel different need
    - Reddit, YouTube, TikTok: the post and its comments from Monid, paging while they stay on-topic.
    - Other forums and review pages: open in `agent-browser` and read the post, comments and replies.
 
-   For each comment worth keeping, record the quote, who seems to be speaking (the segment clues), and the upvote or like count. Note questions that got no answer, and answers the asker pushed back on: both are unmet needs.
+   For each comment worth keeping, record the quote, who seems to be speaking (the segment clues), the upvote or like count, whether it was unprompted or a reply to the creator's prompt, and anything the person says is competing for their time or attention.
 
 5. **Extract.** Turn each piece of evidence into one or more items:
    `type` (motivation, friction, nudge) · `statement` in the user's terms · `segment` · `voice` (creator, audience) · `quote` · `source URL` · `explicit` or `inferred`.
-   Run the definition's questions against each item to rate it high, medium or low, and say in a few words why.
 
 6. **Canonicalise.** Merge items that say the same thing in different words into one canonical motivation, friction or nudge. Keep the count of independent sources and the best quotes. Keep segments separate when they experience the same thing differently.
 
-7. **Map to questions.** Write the question each canonical item puts to our content, phrased as the user would ask it. One item can raise several questions; several items can share one. Mark each question:
-   - `asked` (someone asked it outright) or `implied` (inferred from a need).
-   - `answered well`, `answered poorly` or `unanswered` in the content that already exists.
+7. **Stack rank.** For each segment, order its motivations, its frictions and its nudges from top to bottom, following the rules under "Stack rank". Give each position a one-line reason that compares it with its neighbours. Items only creators raise go at the bottom, marked unvalidated. Leave a segment's list short when the evidence is thin; do not pad it from other segments. Then write the overall rank for each type.
 
-   Rank by: audience evidence over creator-only, number of independent sources, the item's rating, then keyword volume where a keyword matches.
+8. **Map to questions.** Write the question each ranked item puts to our content, phrased as the user would ask it. One item can raise several questions; several items can share one. Mark each `asked` (someone asked it outright) or `implied` (inferred from a need). The question map follows the stack rank: a question inherits the position of the item it answers.
 
 ## Output
 
-1. **Summary**: three to five sentences on who the users are and where the strongest unmet needs sit.
+1. **Summary**: three to five sentences on who the users are and what sits at the top of their stacks.
 2. **Segments**: each with a one-line description and the evidence that it exists.
-3. **Motivations**, **Frictions**, **Intrinsic nudges**: one table each.
-   `canonical statement` · `segments` · `rating` · `voice` · `sources` · `best quote`.
-4. **Question map**, the main deliverable:
-   `question` · `answers which item` · `type` · `segments` · `asked / implied` · `how well existing content answers it` · `sources` · `related keyword and volume`.
-5. **Gaps**: questions the audience raises that no creator answers, and needs creators assume that no audience member voices.
-6. **Sources**: every URL read, with platform, how it was read (extract, transcript, watched, browser), and what was skipped or blocked.
-7. **Spend**: SerpApi searches, keyword credits and Monid calls used.
+3. **Stack ranks, overall**: one ranked table each for motivations, frictions and intrinsic nudges.
+   `rank` · `canonical statement` · `segments` · `why it sits here` · `voice` · `independent sources` · `best quote`.
+4. **Stack ranks, per segment**: for each segment, its top motivations, frictions and nudges in order, with what the topic competes with for that segment.
+5. **Question map**, in stack-rank order:
+   `question` · `answers which item` · `segments` · `asked / implied` · `sources` · `related keyword and volume`.
+6. **To validate**: the ranked statements rewritten as plain one-line options a real user could order, since this rank is inferred and not self-reported.
+7. **Sources**: every URL read, with platform, how it was read (extract, transcript, watched, browser), and what was skipped or blocked.
+8. **Spend**: SerpApi searches, keyword credits and Monid calls used.
 
 Offer to run `keyword-map` or `serp-brief` on the top questions.
 
@@ -150,6 +162,8 @@ Offer to run `keyword-map` or `serp-brief` on the top questions.
 - Don't present an inferred item as something a user said. Keep `explicit` and `inferred` apart, and `creator` and `audience` apart.
 - Don't invent quotes, counts or volumes. Quote exactly, link the source, and leave a cell empty when there is no data.
 - Don't blend segments into one average user.
+- Don't judge whether a need is already met, answered or covered by existing content. A handful of threads and pages cannot show what exists on the internet, so no "unanswered", "gap" or "nobody covers this" claims.
+- Don't rate items one at a time. Rank them against each other.
 - Don't bring in assumptions about the domain from memory or from another project. If the evidence doesn't show it, it isn't in the report.
 - Don't count one thread's echo as many sources: several comments under one post are one source with several voices.
 - Don't reuse creators' wording in the question map. The questions are for our own content.
