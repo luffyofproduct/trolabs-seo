@@ -56,4 +56,5 @@ cd worker && npm run dev:node     # http://localhost:8787/mcp
 - Skills name tools and describe the workflow and the output. Keep them short; they are prompts.
 - `user-research` is the one skill that does not go through the gateway: it calls the SerpApi, Keywords Everywhere and Monid servers directly, plus the `agent-browser` CLI.
 - `local-homepage-brief` calls no MCP tools. It turns `user-research` output into brief files for the `content-pipeline` app and writes them to disk. It is copied from `trolabs-seo-skills`; edit it there and copy it over. `user-research` is edited here.
+- `match-layout` calls no MCP tools either. It drives `agent-browser` and edits an EmDash site's repo. It is copied from `trolabs-seo-skills`; edit it there and copy it over, keeping client site names out of this copy.
 - `content-pipeline` is not wired in yet. It keeps runs and projects on disk, so hosting it needs its own design.
