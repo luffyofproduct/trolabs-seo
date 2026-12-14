@@ -265,7 +265,7 @@ Do them back to back so the site is never left unclaimed.
    exits on its own.
 
    Verify with `npx emdash whoami --url https://<app>.fly.dev` (expect the
-   owner's email and role `admin`). The login is saved on this Mac in
+   owner's email and role `admin`). The login is saved on this machine in
    `~/.config/emdash/auth.json`, keyed by site URL, as a one-hour access token
    plus a refresh token, so later Claude sessions can
    manage the hosted site with `npx emdash <command> --url https://<app>.fly.dev`
@@ -317,7 +317,10 @@ If the user later creates a shared Fly organization for websites, this step
 changes to creating apps in that org (`--org <slug>` in step 6) and inviting
 people to it once; ask before switching.
 
-### 11. SerpLens MCP server for this site
+### 11. SerpLens MCP server for this site (optional)
+
+Only for users who have SerpLens; ask once, and skip this step and its
+hand-off line if they don't.
 
 SerpLens (live SERPs, page audits, Search Console, AI search answers) is
 connected once per website, because each site uses its own SerpLens API key.
@@ -437,7 +440,7 @@ Tell the user:
 - That analytics go to the shared PostHog project, filtered by this site's
   hostname, cookieless, with their own visits excluded while logged in to the
   admin.
-- That SerpLens is connected as `serplens-<app>`, that its tools show up after
+- If step 11 was done, that SerpLens is connected as `serplens-<app>`, that its tools show up after
   restarting the session, and that most of them need the SerpLens desktop app
   open.
 
