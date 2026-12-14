@@ -55,39 +55,32 @@ Use these meanings. Do not swap in looser ones.
 
 ### Motivation
 
-The truth of what gets someone to consider a product or an action. It is constant and usually static. Establish whether it is present or absent from evidence; never assume it, which is the usual mistake.
+The underlying reason a person would consider the product or action at all. It tends to be stable: it was there before they started looking, and it stays. Only record a motivation the evidence shows; do not infer one because it seems obvious.
 
-To identify a motivation and rank it against the others:
+To find a motivation and weigh it against the others, look for:
 
-- What is the job (the task, the thing to get done)?
-- How important is the job?
-- How urgent is the job?
-- What else is more urgent or more important to this person?
-- What are the benefits of action?
-- What are the consequences of inaction?
-- How good is the alternative?
+- the outcome the person is after
+- how much it matters to them, and how soon they need it
+- what competes with it for their attention
+- what they gain by acting, and what it costs them to do nothing
+- how well their current workaround already serves them
 
 ### Friction
 
-Whatever is stopping people from doing the thing. The aim is to reduce it.
+Anything that gets in the way of acting on a motivation. The research looks for what can be removed or made smaller.
 
-To identify a friction and rank it against the others:
+To find a friction and weigh it against the others, look for:
 
-- Do I understand this?
-- When do I need to make a decision?
-- How complex is the decision?
-- What is the cost of making the wrong decision?
-- Do I understand what my very next action is?
-- How difficult is it to initiate that action?
-- How difficult do I think it is to complete that action?
-- What else is going on in my life, in my work, in front of me?
-- What do I stand to lose?
-- How inconsistent is this with my expectations, habits or experiences?
-- How much thought do I need to put into this before initiating action?
+- confusion about what the thing is or how it works
+- a decision that is hard, has a deadline, or is costly to get wrong
+- a first step that is unclear, hard to start, or looks hard to finish
+- competing demands on their time, money or attention
+- something they would have to give up
+- a clash with what they expect or are used to doing
 
 ### Intrinsic nudge
 
-Also called the struggling moment, trigger, prompt or awareness. A nudge that comes from within the person: a personal motivation, a habit, a self-imposed rule. It is the moment that makes them go looking now, as opposed to the motivation, which was there all along.
+The moment that turns a standing motivation into action: something inside the person (a realisation, a habit, a rule they set themselves) that makes them start looking now. The motivation explains why; the nudge explains why today.
 
 ### Segments
 
@@ -123,11 +116,11 @@ How to form them:
 
 ### Stack rank
 
-A stack rank gives each item a position in the user's own priority list, not a score for the item taken by itself. The idea comes from Customer Problem Stack Ranking (Shreyas Doshi): a problem can be real and still sit near the bottom of everything the person is carrying, and work aimed at a bottom-of-stack problem gets a tepid response however well it is done.
+A stack rank gives each item a position in the user's own priority list, not a score for the item taken by itself. The reason: a problem can be real and still sit near the bottom of everything the person is carrying, and work aimed at a bottom-of-stack problem gets a tepid response however well it is done.
 
 The trap to avoid is the focusing illusion: nothing is as important as it seems while you are talking about it. Every source in this research is already about the topic, so each one makes its own subject look urgent. To zoom out:
 
-- Rank items against each other, never one at a time. The question is always "is this above or below that for this segment", using the motivation and friction questions above (importance, urgency, what else is more pressing, cost of inaction, cost of a wrong decision).
+- Rank items against each other, never one at a time. The question is always "is this above or below that for this segment", using the motivation and friction signals above (how much it matters, how soon, what competes with it, the cost of doing nothing, the cost of a wrong decision).
 - Weight what people raise unprompted over what they say in reply to a creator's prompt. A comment that brings up a problem the video never mentioned is stronger evidence than agreement with the video's own hook.
 - Record what the topic competes with in people's lives (work, exams, children, money, health) whenever they mention it. That is the rest of the stack.
 - Breadth beats volume: an item voiced in many independent sources outranks one repeated many times in a single thread. Likes and upvotes show agreement and break ties. An independent source is one video's comment section, one thread, one review page or one search results page; fifty comments under one video count once. Count audience sources and creator sources separately, and say in the report what the count means.
