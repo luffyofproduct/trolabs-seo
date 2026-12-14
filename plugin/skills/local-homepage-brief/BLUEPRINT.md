@@ -66,9 +66,9 @@ Measured ranges from the corpus where available, *editorial* targets otherwise. 
 
 ## Writing a contextual structure
 
-The structure is the writer's instruction for what to say, not a description of the topic. Model every cell on this shape (from a non-local example the user gave):
+The structure is the writer's instruction for what to say, not a description of the topic. Model every cell on this shape (a non-local example):
 
-> "The best way to memorize the Quran is X." Then describe the different popular methods people commonly use. Mention 3x3, 6-4-4-6, chunking and spaced repetition. Briefly explain how to use each one. Mention for each method what kind of person succeeds with it, so the reader knows which is best for them.
+> "The best way to memorize vocabulary in a new language is X." Then describe the different popular methods people commonly use. Mention flashcards, spaced repetition, the keyword mnemonic method and reading in context. Briefly explain how to use each one. Mention for each method what kind of person succeeds with it, so the reader knows which is best for them.
 
 So each cell has: the opening (quoted when it has a set shape), what to cover in order with the entities named, the format, who the reader is when it matters, the length, and where the facts come from. Order attributes as the pipeline does: unique to this business first, then root (what every {trade} job has), then rare.
 
