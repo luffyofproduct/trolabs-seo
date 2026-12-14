@@ -4,7 +4,7 @@ A Claude Code plugin that runs my SEO workflows from the terminal: scoring a dra
 
 The skills encode how I do this work by hand. The numbers behind them come from my own SEO apps, which this repo fronts with one MCP gateway.
 
-![The seven TroLabs SEO skills: keyword-map leads to serp-brief, then writing the draft and score-draft in a revise loop; find-domains for a new site; user-research feeds local-homepage-brief; match-layout rebuilds a page to match a reference. Gateway skills call one MCP gateway in front of three apps; standalone skills use your own API keys.](docs/skills-overview.png)
+![The eight TroLabs SEO skills: keyword-map leads to serp-brief, then writing the draft and score-draft in a revise loop; find-domains, new-website and match-layout start and build a site; user-research feeds local-homepage-brief. Gateway skills call one MCP gateway in front of three apps; standalone skills use your own API keys.](docs/skills-map.png)
 
 ## Skills
 
@@ -16,11 +16,13 @@ The skills encode how I do this work by hand. The numbers behind them come from 
 | `find-domains` | Available exact-match and partial-match domains for a set of keywords, ranked by monthly search volume. |
 | `user-research` | What users of a topic want, what stops them and what sets them off, read from search results, forums, Reddit, YouTube and short video. Stack ranked per user segment and mapped to the questions content must answer, each row traced to a quoted source. |
 | `local-homepage-brief` | A `user-research` result turned into a semantic content brief for a local service business homepage, section by section. |
+| `new-website` | Sets up a new site end to end: an EmDash CMS project, a private GitHub repo, a hosted copy on Fly.io that collaborators edit in one admin, per-person deploy access, and cookieless PostHog analytics. |
 | `match-layout` | Give it two URLs, your page and a reference page. It compares them in a real browser at desktop and mobile sizes, builds the missing sections as reusable EmDash blocks, and rebuilds your page with placeholder copy. It copies layout only, never the reference's text or images. |
 
 ## What works out of the box
 
 - **`user-research` and `local-homepage-brief`** run with your own keys. `user-research` calls the SerpApi, Keywords Everywhere and Monid MCP servers directly and uses the [`agent-browser`](https://github.com/vercel-labs/agent-browser) CLI.
+- **`new-website`** uses your own GitHub, Fly.io and PostHog accounts through their CLIs. Hosting on Fly.io costs money; the skill states the cost.
 - **`match-layout`** needs no keys, only the `agent-browser` CLI. It is written for sites built on the EmDash CMS and deployed to Fly.io.
 - **`serp-brief`, `score-draft`, `keyword-map` and `find-domains`** call the TroLabs SEO gateway. The gateway code is in this repo, but the three apps behind it (`serp-score`, `keyword-research`, `emd-finder`) are not all public, and my hosted copy is single-user. Without a gateway of your own these four skills are a reference for the method, not something you can run.
 
@@ -32,7 +34,7 @@ Claude Code → plugin (.mcp.json) → Cloudflare Worker /mcp → Caddy on Fly.i
 
 | Folder | What it is |
 |---|---|
-| `plugin/` | The Claude Code plugin: manifest, MCP server config and the seven skills. |
+| `plugin/` | The Claude Code plugin: manifest, MCP server config and the eight skills. |
 | `worker/` | The MCP gateway, a Cloudflare Worker in TypeScript. It checks a bearer token, then maps each MCP tool to a route on one of the apps. |
 | `backend/` | Fly.io packaging: one image that runs the three Python apps behind Caddy, which checks a second token before proxying. The machine sleeps when idle. |
 

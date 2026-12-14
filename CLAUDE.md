@@ -55,6 +55,6 @@ cd worker && npm run dev:node     # http://localhost:8787/mcp
 - Never pass an app's response through unfiltered if it can contain a secret (SerpAPI's account payload includes the API key; `get_credits` whitelists fields).
 - Skills name tools and describe the workflow and the output. Keep them short; they are prompts.
 - `user-research` is the one skill that does not go through the gateway: it calls the SerpApi, Keywords Everywhere and Monid servers directly, plus the `agent-browser` CLI.
-- `local-homepage-brief` calls no MCP tools. It turns `user-research` output into brief files for the `content-pipeline` app and writes them to disk. It is copied from `trolabs-seo-skills`; edit it there and copy it over. `user-research` is edited here.
-- `match-layout` calls no MCP tools either. It drives `agent-browser` and edits an EmDash site's repo. It is copied from `trolabs-seo-skills`; edit it there and copy it over, keeping client site names out of this copy.
+- `local-homepage-brief` calls no MCP tools. It turns `user-research` output into brief files for the `content-pipeline` app and writes them to disk. It is edited here, as is `user-research`.
+- `match-layout` and `new-website` call no MCP tools either. They drive CLIs (`agent-browser`, `gh`, `fly`) and edit a site's repo. The copies here are written for any machine: keep local paths, account names, tokens and client site names out of them.
 - `content-pipeline` is not wired in yet. It keeps runs and projects on disk, so hosting it needs its own design.
