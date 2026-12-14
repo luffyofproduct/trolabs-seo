@@ -2,8 +2,6 @@
 
 The umbrella over the standalone SEO apps: one MCP gateway and one Claude Code plugin in front of `serp-score`, `keyword-research` and `emd-finder`. The apps stay in their own repos, unmodified and domain-neutral; this repo only fronts and packages them.
 
-For workspace-wide context, see `~/.claude/CLAUDE.md`.
-
 ## Layout
 
 ```
@@ -43,7 +41,8 @@ cd worker && npm run dev:node     # http://localhost:8787/mcp
 
 | Where | Name | Purpose |
 |---|---|---|
-| Worker var | `SERP_SCORE_URL`, `KEYWORD_RESEARCH_URL`, `EMD_FINDER_URL` | Base URL of each app |
+| Worker var | `SERP_SCORE_URL`, `KEYWORD_RESEARCH_URL`, `EMD_FINDER_URL` | Base URL of each app. Set on the Worker, not in `wrangler.jsonc`; `keep_vars` preserves them across deploys |
+| `backend/.env` (gitignored) | `FLY_APP` | Fly.io app name, read by `deploy.sh` |
 | Worker secret | `MCP_TOKEN` | Token MCP clients must present |
 | Worker secret + Fly secret | `BACKEND_TOKEN` | Shared secret between the Worker and Caddy |
 | Fly secret | `SERPAPI_API_KEY`, `GOOGLE_NL_API_KEY`, `KEYWORDS_EVERYWHERE_API_KEY` | The apps' data API keys |
