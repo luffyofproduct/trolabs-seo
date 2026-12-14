@@ -1,6 +1,6 @@
 # Fly.io backend for TroLabsSEO: serp-score, keyword-research and emd-finder
 # in one machine behind Caddy. Deploy with ./deploy.sh, not `fly deploy`.
-app = "trolabs-seo-backend"
+# The app name is not kept here: deploy.sh reads FLY_APP from backend/.env.
 primary_region = "iad"
 
 [build]
