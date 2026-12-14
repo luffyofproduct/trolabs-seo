@@ -1,0 +1,9 @@
+node_modules
+dist
+.git
+.astro
+.env
+.env.*
+data.db
+data.db-*
+uploads
