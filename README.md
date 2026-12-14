@@ -4,7 +4,7 @@ A Claude Code plugin that runs my SEO workflows from the terminal: scoring a dra
 
 The skills encode how I do this work by hand. The numbers behind them come from my own SEO apps, which this repo fronts with one MCP gateway.
 
-![The six TroLabs SEO skills: keyword-map leads to serp-brief, then writing the draft and score-draft in a revise loop; find-domains for a new site; user-research feeds local-homepage-brief. Gateway skills call one MCP gateway in front of three apps; standalone skills use your own API keys.](docs/skills.png)
+![The six TroLabs SEO skills: keyword-map leads to serp-brief, then writing the draft and score-draft in a revise loop; find-domains for a new site; user-research feeds local-homepage-brief. Gateway skills call one MCP gateway in front of three apps; standalone skills use your own API keys.](docs/skills-diagram.png)
 
 ## Skills
 
