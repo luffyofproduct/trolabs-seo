@@ -916,6 +916,11 @@ def labeling_prompt(t: dict) -> str:
               "and which follow-up questions people ask. Read that first and label what it shows, even where",
               "the wording of the query alone would suggest something else. A query with no SERP data is",
               "labeled from its wording and its cluster.", "",
+              "Start with the titles of the ranking pages. Taken together they say who Google thinks is",
+              "searching and what that person wants to see: a firm to hire, a template to copy, a definition,",
+              "a tool, a forum of people in the same spot. Ask what one page would have to be to sit among",
+              "them, and label the query as that. A label the results page would not back up is misleading,",
+              "however reasonable it sounds.", "",
               "## Fields", ""]
     for f in all_fields(t):
         lines.append(f"### `{f['key']}` — {f['label']}")
@@ -1246,6 +1251,11 @@ def needs_prompt(p: Project, canon: dict) -> str:
               "People-also-ask questions, related searches and local pack. For each topic say why people",
               "search it. Read the SERP first: the pages Google ranks and the questions people ask next show",
               "what the searcher is after and what is in their way, more reliably than the wording does.", "",
+              "Start with the titles of the ranking pages: together they say who Google thinks is searching",
+              "and what that person wants to see. The motivation is what those pages promise to deliver; a",
+              "friction shows up as what they reassure about or explain (cost, whether it is worth it, how to",
+              "start) and in the People-also-ask questions; a nudge shows up as the situation the titles and",
+              "questions assume the reader is already in. Choose statements the results page would back up.", "",
               "## Definitions (from the user-research skill)", "",
               needs_definitions(), NEEDS_PHRASING,
               "These are read off the queries and the results, not heard from users: pick what the wording",
