@@ -181,9 +181,10 @@ def load() -> None:
             ("kd", "Median KD", "median(difficulty)", "kd", None),
             ("cpc", "Mean CPC", "round(avg(cpc), 2)", "money", None),
             ("serps", "SERPs", "count(*) FILTER (serp_fetched)", "num", None),
+            ("assessed", "Assessed", "count(low_competition)", "num", None),
             ("low_competition", "Low-comp SERPs", "count(*) FILTER (low_competition)", "num", "low_competition"),
             ("low_competition_pct", "Low-comp %",
-             "round(100.0 * count(*) FILTER (low_competition) / nullif(count(*) FILTER (serp_fetched), 0))", "pct", None),
+             "round(100.0 * count(*) FILTER (low_competition) / nullif(count(low_competition), 0))", "pct", None),
             ("top_query", "Top query", "arg_max(query, coalesce(volume, 0))", "text", None),
         ],
         summary=[
