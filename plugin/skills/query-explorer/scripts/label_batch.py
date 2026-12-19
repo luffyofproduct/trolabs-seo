@@ -48,6 +48,7 @@ def output_schema(t: dict) -> dict:
 def cmd_submit(p: qe.Project, args) -> None:
     t = p.taxonomy()
     con = p.connect()
+    qe.require_serps(con, args, "labeling")
     rows = con.execute(qe.digest_sql(qe.unlabeled_where(t)) +
                        " ORDER BY coalesce(c.cluster, q.query), q.volume DESC NULLS LAST, q.query").fetchall()
     con.close()
@@ -122,6 +123,7 @@ if __name__ == "__main__":
     s = sub.add_parser("submit")
     s.add_argument("--model", default="claude-opus-5-5")
     s.add_argument("--limit", type=int, help="label only the first N unlabeled queries (a trial run)")
+    s.add_argument("--without-serps", action="store_true", help="label queries that have no SERP from wording alone")
     sub.add_parser("status").add_argument("batch_id")
     sub.add_parser("ingest").add_argument("batch_id")
     a = ap.parse_args()

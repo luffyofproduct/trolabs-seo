@@ -77,6 +77,7 @@ def load() -> None:
                    cc.low_competition AS cluster_low_competition,
                    sp.has_ai_overview, sp.has_local_pack, sp.paa_count, sp.ads_count,
                    sp.features AS serp_features, t.top_domains,
+                   x.paa AS people_also_ask, x.related AS related_searches,
                    {topic} AS topic, n.nudge, n.motivation, n.friction,
                    g.place_raw AS place, g.city, g.state, g.county, g.metro,
                    g.city_population, g.metro_population, g.geo_match, g.location_class
@@ -84,6 +85,7 @@ def load() -> None:
             FROM src.queries q
             LEFT JOIN s USING (query) LEFT JOIN src.clusters c USING (query)
             LEFT JOIN src.serps sp USING (query) LEFT JOIN t USING (query)
+            LEFT JOIN src.serp_extras x USING (query)
             LEFT JOIN src.low_competition lc USING (query)
             LEFT JOIN src.cluster_competition cc ON cc.cluster = c.cluster
             LEFT JOIN src.geo g USING (query) LEFT JOIN l USING (query)
@@ -116,6 +118,8 @@ def load() -> None:
         ("serp_fetched", "SERP fetched", "serp_fetched", "bool"),
         ("top_domains", "Top domains", "top_domains", "text"),
         ("serp_features", "SERP features", "serp_features", "text"),
+        ("people_also_ask", "People also ask", "people_also_ask", "text"),
+        ("related_searches", "Related searches", "related_searches", "text"),
         ("ai_overview", "AI Overview", "has_ai_overview", "bool"),
         ("local_pack", "Local pack", "has_local_pack", "bool"),
         ("paa_count", "People-also-ask count", "paa_count", "num"),
@@ -142,7 +146,8 @@ def load() -> None:
               ("cpc", "CPC", "cpc", "money", None),
               ("low_competition", "Low comp", "low_competition", "bool", "low_competition_domains"),
               ("serp", "SERP", "serp_fetched", "bool",
-               "'Top: ' || top_domains || coalesce(' · Features: ' || nullif(serp_features, ''), '')")]
+               "'Top: ' || top_domains || coalesce(' · Features: ' || nullif(serp_features, ''), '')"
+               " || coalesce(' · People also ask: ' || people_also_ask, '')")]
 
     views = [("cluster", "Clusters", [("coalesce(cluster, '(no SERP yet)')", "cluster", "Cluster")])]
     views += [(k, label, [(f"coalesce({k}, '(unlabeled)')", k, label)]) for k, label, _, kind in lab if kind == "enum"]

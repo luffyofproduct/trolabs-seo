@@ -100,6 +100,13 @@ CREATE TABLE IF NOT EXISTS serp_organic (
     site VARCHAR,                            -- registrable domain (blog.example.com -> example.com)
     title VARCHAR, snippet VARCHAR
 );
+CREATE TABLE IF NOT EXISTS serp_extras (        -- what else Google put on the page, as JSON lists
+    query VARCHAR PRIMARY KEY,
+    paa VARCHAR,            -- People-also-ask questions
+    related VARCHAR,        -- related searches
+    local_pack VARCHAR,     -- businesses in the local pack
+    ai_overview VARCHAR     -- opening text of the AI Overview, when Google shows one
+);
 CREATE TABLE IF NOT EXISTS clusters (query VARCHAR PRIMARY KEY, cluster VARCHAR, cluster_size INTEGER);
 CREATE TABLE IF NOT EXISTS domains (
     domain VARCHAR PRIMARY KEY, creation_date DATE, age_years DOUBLE,
@@ -504,11 +511,34 @@ def store_serp(con, query: str, payload: dict, raw_file: str) -> None:
         len(organic), "ai_overview" in payload, bool(payload.get("local_results")),
         len(payload.get("related_questions") or []), len(payload.get("ads") or []),
         ",".join(k for k in feature_keys if payload.get(k)), raw_file])
+    local = payload.get("local_results")
+    local = local.get("places", []) if isinstance(local, dict) else (local or [])
+    aio = payload.get("ai_overview") or {}
+    aio_text = " ".join(b.get("snippet", "") for b in aio.get("text_blocks", []) if isinstance(b, dict))[:600]
+    dump = lambda xs: json.dumps([x for x in xs if x], ensure_ascii=False) if xs else None   # noqa: E731
+    con.execute("INSERT OR REPLACE INTO serp_extras VALUES (?, ?, ?, ?, ?)", [
+        query,
+        dump([r.get("question") for r in payload.get("related_questions") or []][:8]),
+        dump([r.get("query") for r in payload.get("related_searches") or []][:10]),
+        dump([r.get("title") for r in local if isinstance(r, dict)][:5]),
+        aio_text or None])
 
 
 def cmd_serps(p: Project, args) -> None:
     con = p.connect()
     p.raw.mkdir(parents=True, exist_ok=True)
+
+    if args.reparse:                                     # new signals from payloads already on disk
+        n = missing = 0
+        for q, raw in con.execute("SELECT query, raw_file FROM serps").fetchall():
+            path = p.raw / (raw or "")
+            if not raw or not path.exists():
+                missing += 1
+                continue
+            store_serp(con, q, json.load(gzip.open(path)), raw)
+            n += 1
+        print(f"re-parsed {n} SERPs from disk, nothing fetched" + (f"; {missing} have no payload on disk" if missing else ""))
+        return
 
     if args.import_dir:                                  # re-parse payloads fetched elsewhere
         n = 0
@@ -811,14 +841,31 @@ def all_fields(t: dict) -> list:
 
 
 def digest_sql(where: str) -> str:
-    """One row per query with a compact view of its SERP, for the labeling model."""
+    """One row per query with what Google shows for it, for the labeling model."""
     return f"""
         SELECT q.query, q.volume, c.cluster, s.features,
-               (SELECT list({{'d': o.domain, 't': o.title}} ORDER BY o.position)
-                FROM serp_organic o WHERE o.query = q.query AND o.position <= 5) AS top
+               (SELECT list({{'d': o.domain, 't': o.title, 's': o.snippet}} ORDER BY o.position)
+                FROM serp_organic o WHERE o.query = q.query AND o.position <= 6) AS top,
+               x.paa, x.related, x.local_pack, x.ai_overview
         FROM queries q LEFT JOIN clusters c USING (query) LEFT JOIN serps s USING (query)
+        LEFT JOIN serp_extras x USING (query)
         WHERE q.status = 'active' AND {where}
     """
+
+
+def serp_block(features, top, paa, related, local_pack, ai_overview) -> dict:
+    """The SERP as the model reads it. Shared by the label and user-needs passes."""
+    d = {}
+    if features:
+        d["serp_features"] = features
+    if top:
+        d["top_results"] = [f"{t['d']} — {t['t']}" + (f" :: {t['s'][:140]}" if t.get("s") else "") for t in top]
+    if ai_overview:
+        d["ai_overview"] = ai_overview[:400]
+    for key, raw, n in (("people_also_ask", paa, 5), ("related_searches", related, 6), ("local_pack", local_pack, 3)):
+        if raw:
+            d[key] = json.loads(raw)[:n]
+    return d
 
 
 def digest_row(r) -> dict:
@@ -827,11 +874,16 @@ def digest_row(r) -> dict:
         d["volume"] = r[1]
     if r[2] and r[2] != r[0]:
         d["cluster"] = r[2]
-    if r[3]:
-        d["serp_features"] = r[3]
-    if r[4]:
-        d["top_results"] = [f"{t['d']} — {t['t']}" for t in r[4]]
+    d.update(serp_block(*r[3:9]))
     return d
+
+
+def require_serps(con, args, what: str) -> None:
+    """Analysis reads the SERP. Stop if active queries have none, unless told otherwise."""
+    missing = len(pending_serps(con))
+    if missing and not getattr(args, "without_serps", False):
+        sys.exit(f"{missing} active queries have no SERP, and {what} is meant to read it. Fetch them first "
+                 f"(qe.py estimate, then serps), cut them, or pass --without-serps to go ahead on wording alone.")
 
 
 def cmd_taxonomy(p: Project, args) -> None:
@@ -856,8 +908,14 @@ def labeling_prompt(t: dict) -> str:
     if t.get("context"):
         lines += [t["context"].strip(), ""]
     lines += ["Label every search query in the batch. Each input line is a JSON object: the query, and — when",
-              "its SERP was fetched — the cluster it belongs to, the SERP features present and the top results.",
-              "Judge by what the results show Google thinks the searcher wants, not by the wording alone.", "",
+              "its SERP was fetched — the cluster it belongs to and what Google shows for it: the SERP features",
+              "present, the top results (domain — title :: snippet), the AI Overview text, the People-also-ask",
+              "questions, the related searches and the local pack.", "",
+              "The SERP is the evidence. Google has already decided what this query means: which kinds of",
+              "sites rank, what their titles promise, whether there is a local pack, ads or an AI Overview,",
+              "and which follow-up questions people ask. Read that first and label what it shows, even where",
+              "the wording of the query alone would suggest something else. A query with no SERP data is",
+              "labeled from its wording and its cluster.", "",
               "## Fields", ""]
     for f in all_fields(t):
         lines.append(f"### `{f['key']}` — {f['label']}")
@@ -903,6 +961,7 @@ def cmd_label(p: Project, args) -> None:
         return
 
     if args.action == "export":
+        require_serps(con, args, "labeling")
         for d in (todo_dir, done_dir):
             d.mkdir(parents=True, exist_ok=True)
         for f in todo_dir.glob("batch-*.jsonl"):
@@ -1138,17 +1197,23 @@ def topic_rows(con, by: str, where: str = "true") -> list:
             FROM queries q LEFT JOIN clusters c USING (query) WHERE q.status = 'active')
         SELECT t.topic, count(*) AS n, coalesce(sum(t.volume), 0) AS volume,
                (list(t.query ORDER BY t.volume DESC NULLS LAST, t.query))[1:8] AS examples,
-               (SELECT list(o.domain || ' — ' || o.title ORDER BY o.position)
-                FROM serp_organic o
-                WHERE o.query = arg_max(t.query, coalesce(t.volume, 0)) AND o.position <= 5) AS top
+               arg_max(t.query, coalesce(t.volume, 0)) AS head
         FROM t WHERE t.topic IS NOT NULL AND {where}
         GROUP BY 1 ORDER BY volume DESC, n DESC, 1""").fetchall()
 
 
-def topic_digest(r) -> dict:
+def topic_digest(con, r) -> dict:
+    """A topic with the SERP of its top query — what Google shows for the head of the cluster."""
     d = {"topic": r[0], "queries": r[1], "volume": r[2], "examples": r[3]}
-    if r[4]:
-        d["top_results"] = r[4]
+    serp = con.execute("""
+        SELECT s.features,
+               (SELECT list({'d': o.domain, 't': o.title, 's': o.snippet} ORDER BY o.position)
+                FROM serp_organic o WHERE o.query = s.query AND o.position <= 6),
+               x.paa, x.related, x.local_pack, x.ai_overview
+        FROM serps s LEFT JOIN serp_extras x USING (query) WHERE s.query = ?""", [r[4]]).fetchone()
+    if serp:
+        d["serp_of"] = r[4]
+        d.update(serp_block(*serp))
     return d
 
 
@@ -1176,8 +1241,11 @@ def needs_prompt(p: Project, canon: dict) -> str:
     if ctx:
         lines += [ctx, ""]
     lines += ["Each input line is one topic: a group of search queries that belong together, with how many",
-              "queries it holds, their combined monthly search volume, example queries and — when a SERP",
-              "was fetched — the top results. For each topic say why people search it.", "",
+              "queries it holds, their combined monthly search volume, example queries and the SERP of its",
+              "top query (`serp_of`): the top results with their snippets, the AI Overview, the",
+              "People-also-ask questions, related searches and local pack. For each topic say why people",
+              "search it. Read the SERP first: the pages Google ranks and the questions people ask next show",
+              "what the searcher is after and what is in their way, more reliably than the wording does.", "",
               "## Definitions (from the user-research skill)", "",
               needs_definitions(), NEEDS_PHRASING,
               "These are read off the queries and the results, not heard from users: pick what the wording",
@@ -1204,7 +1272,7 @@ def cmd_needs(p: Project, args) -> None:
         rows = topic_rows(con, by)
         print(f"# {len(rows)} topics (by {by}); the top {min(args.n, len(rows))} by volume:", file=sys.stderr)
         for r in rows[: args.n]:
-            print(json.dumps(topic_digest(r), ensure_ascii=False))
+            print(json.dumps(topic_digest(con, r), ensure_ascii=False))
         return
 
     canon = load_canon(p)
@@ -1213,6 +1281,7 @@ def cmd_needs(p: Project, args) -> None:
         return
 
     if args.action == "export":
+        require_serps(con, args, "the user-needs mapping")
         todo, done = ndir / "todo", ndir / "done"
         for d in (todo, done):
             d.mkdir(parents=True, exist_ok=True)
@@ -1222,7 +1291,7 @@ def cmd_needs(p: Project, args) -> None:
         for i in range(0, len(rows), args.size):
             with open(todo / f"batch-{i // args.size + 1:04d}.jsonl", "w") as fh:
                 for r in rows[i:i + args.size]:
-                    fh.write(json.dumps(topic_digest(r), ensure_ascii=False) + "\n")
+                    fh.write(json.dumps(topic_digest(con, r), ensure_ascii=False) + "\n")
         (ndir / "PROMPT.md").write_text(needs_prompt(p, canon))
         print(f"{len(rows)} topics -> {-(-len(rows) // args.size)} batches in {todo}")
         print(f"instructions: {ndir / 'PROMPT.md'}\nwrite each result to {done}/<same file name>")
@@ -1309,6 +1378,7 @@ def main() -> None:
     s.add_argument("--max", type=int, help="the approved number of SerpAPI searches")
     s.add_argument("--partial", action="store_true", help="with a --max below the total, fetch the top ones")
     s.add_argument("--import-dir", help="parse existing SerpAPI payloads (*.json.gz) and spend nothing")
+    s.add_argument("--reparse", action="store_true", help="re-read every stored payload from disk; spends nothing")
     s.add_argument("--gl", default="us"); s.add_argument("--hl", default="en")
     s.add_argument("--device", default="desktop", choices=["desktop", "mobile"])
     s.add_argument("--location", default="United States")
@@ -1326,7 +1396,8 @@ def main() -> None:
     s.add_argument("action", choices=["sample", "check"]); s.add_argument("--n", type=int, default=80)
     s = sub.add_parser("label")
     s.add_argument("action", choices=["plan", "export", "import"]); s.add_argument("files", nargs="*")
-    s.add_argument("--size", type=int, default=100, help="queries per batch")
+    s.add_argument("--size", type=int, default=50, help="queries per batch")
+    s.add_argument("--without-serps", action="store_true", help="label queries that have no SERP from wording alone")
     s.add_argument("--session-max", type=int, default=2000,
                    help="largest job to label inside the agent session")
 
@@ -1334,8 +1405,9 @@ def main() -> None:
     s = sub.add_parser("needs", help="topic -> nudge / motivation / friction")
     s.add_argument("action", choices=["sample", "check", "export", "import"]); s.add_argument("files", nargs="*")
     s.add_argument("--by", help="what a topic is: 'cluster' (default) or a taxonomy field key")
+    s.add_argument("--without-serps", action="store_true", help="map topics even though some queries have no SERP")
     s.add_argument("--n", type=int, default=150, help="sample: how many of the biggest topics to print")
-    s.add_argument("--size", type=int, default=150, help="export: topics per batch")
+    s.add_argument("--size", type=int, default=60, help="export: topics per batch")
 
     args = ap.parse_args()
     handler = {"init": cmd_init, "status": cmd_status, "discover": cmd_discover, "add": cmd_add,

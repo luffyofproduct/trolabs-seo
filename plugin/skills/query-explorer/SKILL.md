@@ -11,6 +11,16 @@ One local dataset per project, and an app to slice it: every query worth knowing
 
 The pipeline is the same for every project. The only project-specific file is `taxonomy.json`, written with the user in phase 5. The skill carries no knowledge of any niche.
 
+## The SERP is the evidence
+
+The aim is to understand each query the way Google does, and the results page is where Google shows its reading: which kinds of sites rank, what their titles and snippets promise, whether there is a local pack, ads or an AI Overview, and what people ask next. Every judgment after phase 4 is made from that, not from the wording of the query alone.
+
+- Proposing the taxonomy, labeling, and mapping user needs all start by reading the SERP of the query, or of the top query in its cluster. `qe.py` puts it in front of you: `taxonomy sample`, the label batches and the needs batches each carry the top results with snippets, the SERP features, the AI Overview text, the People-also-ask questions, the related searches and the local pack.
+- When the SERP and the wording disagree, the SERP wins. Say so in a label description when it matters to the user ("ranks staffing agencies, not law firms").
+- `label export` and `needs export` stop if active queries have no SERP. Fetch them, or cut them. `--without-serps` exists for a user who has decided not to spend on the rest; say plainly that those queries were judged on wording.
+- When subagents label, tell them the same thing in one line: read each query's results before choosing a value.
+- Cleaning (phase 3) is the one judgment made before SERPs exist, because its job is to avoid paying for junk. If the SERPs later show a query means something else entirely, propose it as a further cut.
+
 ## Tools
 
 Everything local runs through one script in this skill's folder. Run it from the project root:
@@ -59,7 +69,7 @@ Discovery always returns queries that do not belong. Cut them before anything is
 ### 4. SERPs, clusters, competition
 
 1. `qe.py estimate` gives the number of SERPs to fetch and the SerpAPI balance. One search per query. Tell the user the number and get a yes. If it is more than they want to spend, offer `--partial` (highest volume first) or more cutting.
-2. `qe.py serps --max <the approved number>`. It refuses to run without it. Full payloads are saved before parsing and never fetched twice. Use `--location`, `--gl`, `--hl` when the project is not US English. `--import-dir` parses payloads the user already has.
+2. `qe.py serps --max <the approved number>`. It refuses to run without it. Full payloads are saved before parsing and never fetched twice. For every query it stores the organic results with titles and snippets, the SERP features, the AI Overview text, the People-also-ask questions, the related searches and the local pack; the labeling and user-needs passes read all of it. `--reparse` re-reads the stored payloads when a new signal is needed, at no cost. Use `--location`, `--gl`, `--hl` when the project is not US English. `--import-dir` parses payloads the user already has.
 3. `qe.py cluster`. It sends each query's page-1 URLs to the keyword-research app through the gateway (`cluster_serps`, free) and stores the clusters; the clustering method lives in that app only. Queries sharing two page-1 URLs join a cluster, shown under its highest-volume query. If unrelated queries are chaining together through generalist pages, re-run with `--common-urls 3`.
 4. `qe.py competition`. Always run it, on every project. It marks each SERP **low competition** when a domain registered less than three years ago ranks on page 1 (a new site got there, so the SERP can be won), and each cluster low competition when any of its SERPs is. Majors, institutions and domains that rank everywhere are skipped. The domains behind the flags are in `review/low-competition-domains.csv`; when the user confirms which are real sites, `qe.py vet <domain>…` marks them.
 
