@@ -1088,21 +1088,30 @@ def cmd_geo(p: Project, args) -> None:
 NEED_KINDS = ("nudge", "motivation", "friction")
 CANON_KEYS = {"nudge": "nudges", "motivation": "motivations", "friction": "frictions"}
 
-# Same meanings as the user-research skill. Kept in step with it by hand.
-NEEDS_DEFINITIONS = """\
-**Motivation / user need** — the underlying reason a person would consider the action at all. It is
-stable: it was there before they started looking, and it stays. Write it in the first person, in the
-searcher's own terms: "I want to get a gift for someone who just got engaged and need inspiration."
-
-**Intrinsic nudge** — the moment that turns a standing motivation into action: what just happened, or
-what they just realised, that makes them search *now*. The motivation explains why; the nudge explains
-why today. Write it as the situation: "Someone in my personal life just got engaged."
-
-**Friction** — anything that gets in the way of acting on the motivation: confusion about what the thing
-is or how it works, a decision that is hard or costly to get wrong, an unclear first step, competing
-demands on time or money, something they would have to give up. Write it in the first person: "I don't
-know whether my claim is too small to be worth a lawyer."
+USER_RESEARCH_SKILL = Path(__file__).resolve().parents[2] / "user-research" / "SKILL.md"
+# How to phrase each statement here. The meanings themselves are not written in this file.
+NEEDS_PHRASING = """\
+Write each statement the way the searcher would say it:
+- a motivation in the first person: "I want to get a gift for someone who just got engaged and need inspiration."
+- a nudge as the situation that makes them search now: "Someone in my personal life just got engaged."
+- a friction in the first person: "I don't know whether my claim is too small to be worth a lawyer."
 """
+
+
+def needs_definitions() -> str:
+    """The definitions of motivation, friction and intrinsic nudge, read from the
+    user-research skill each time, so that skill is the only place they are written."""
+    if not USER_RESEARCH_SKILL.exists():
+        sys.exit(f"the user-research skill was not found at {USER_RESEARCH_SKILL} — "
+                 "its definitions of motivation, friction and intrinsic nudge are required")
+    text = USER_RESEARCH_SKILL.read_text()
+    out = []
+    for heading in ("Motivation", "Intrinsic nudge", "Friction"):
+        m = re.search(rf"^### {heading}\n(.*?)(?=^#{{2,3}} )", text, re.S | re.M)
+        if not m or not m.group(1).strip():
+            sys.exit(f"could not find the '### {heading}' definition in {USER_RESEARCH_SKILL}")
+        out.append(f"### {heading}\n\n{m.group(1).strip()}")
+    return "\n\n".join(out) + "\n"
 
 
 def topic_sql(by: str) -> str:
@@ -1169,7 +1178,8 @@ def needs_prompt(p: Project, canon: dict) -> str:
     lines += ["Each input line is one topic: a group of search queries that belong together, with how many",
               "queries it holds, their combined monthly search volume, example queries and — when a SERP",
               "was fetched — the top results. For each topic say why people search it.", "",
-              NEEDS_DEFINITIONS,
+              "## Definitions (from the user-research skill)", "",
+              needs_definitions(), NEEDS_PHRASING,
               "These are read off the queries and the results, not heard from users: pick what the wording",
               "and the ranking pages show, and use null when a topic shows no nudge or no friction. Most",
               "topics show no friction. Do not invent one.", "",

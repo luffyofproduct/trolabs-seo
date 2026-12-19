@@ -96,7 +96,7 @@ Then `qe.py geo` maps every named place to its city, county, metro area and popu
 
 ### 7. User needs
 
-Map every topic to why people search it, so the market can be stack ranked by search volume. A topic is a cluster by default; `--by <taxonomy field>` uses a label instead (say, when the taxonomy has a topic field). The three terms mean what they mean in the `user-research` skill; `needs/PROMPT.md` restates them.
+Map every topic to why people search it, so the market can be stack ranked by search volume. A topic is a cluster by default; `--by <taxonomy field>` uses a label instead (say, when the taxonomy has a topic field). The three terms mean what they mean in the `user-research` skill: `qe.py` reads the definitions out of that skill's `SKILL.md` each time it writes `needs/PROMPT.md`, so they are defined in one place. Read them there before drafting the lists.
 
 1. `qe.py needs sample` prints the biggest topics with their queries, volume and top results. Read them and write `query-explorer/needs/canon.json`: the short lists of statements every topic will be mapped to.
 
