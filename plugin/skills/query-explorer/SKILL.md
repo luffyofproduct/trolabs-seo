@@ -1,6 +1,6 @@
 ---
 name: query-explorer
-description: Build an explorable dataset of search queries for any project. Discovers queries from seeds across every connected source, cleans them with the user, fetches each query's SERP, clusters queries that share ranking pages, flags low-competition SERPs, labels every query against a taxonomy the user approves, maps named places to cities and metros, and opens a local explorer app over the result. Use when the user wants keyword or query research for a project, a query dataset to slice, to know which SERPs in a space are low competition, or asks to set up, run or open Query Explorer.
+description: Build an explorable dataset of search queries for any project. Discovers queries from seeds across every connected source, cleans them with the user, fetches each query's SERP, clusters queries that share ranking pages, flags low-competition SERPs, labels every query against a taxonomy the user approves, maps named places to cities and metros, maps each topic to the user motivation, intrinsic nudge and friction behind it and stack ranks them by search volume, and opens a local explorer app over the result. Use when the user wants keyword or query research for a project, a query dataset to slice, to know which SERPs in a space are low competition, or asks to set up, run or open Query Explorer.
 ---
 
 # Query Explorer
@@ -94,17 +94,34 @@ The place a query names is extracted on every project without being in the taxon
 
 Then `qe.py geo` maps every named place to its city, county, metro area and populations from the bundled reference table. Matches are deterministic; `geo_match` says how each was made, and `largest_same_name` / `largest_same_county` are guesses between same-named places.
 
-### 7. Explore
+### 7. User needs
+
+Map every topic to why people search it, so the market can be stack ranked by search volume. A topic is a cluster by default; `--by <taxonomy field>` uses a label instead (say, when the taxonomy has a topic field). The three terms mean what they mean in the `user-research` skill; `needs/PROMPT.md` restates them.
+
+1. `qe.py needs sample` prints the biggest topics with their queries, volume and top results. Read them and write `query-explorer/needs/canon.json`: the short lists of statements every topic will be mapped to.
+
+```json
+{"nudges": ["Someone in my personal life just got engaged"],
+ "motivations": ["I want to get a gift for someone who just got engaged and need inspiration."],
+ "frictions": []}
+```
+
+   Write each in the searcher's own words: a motivation as "I want…" / "I am curious…", a nudge as the situation that makes them search now, a friction as what is in their way. Keep the lists short (most markets need 10 to 30 motivations and fewer nudges); topics that share a need must share a statement, or they cannot be added up. Leave `frictions` empty if the queries show none. Show the user the lists and let them edit; then `qe.py needs check`.
+2. `qe.py needs export`, then one subagent per file in `needs/todo/` (read `needs/PROMPT.md`, map every line, write `needs/done/<same name>`), then `qe.py needs import`. It rejects statements that are not in `canon.json`, reports topics left with no motivation, and prints the three stack ranks. If many topics have no fitting motivation, extend `canon.json` with the user and export again.
+
+These are read off queries and SERPs, not heard from users. Say so when reporting them, and offer `user-research` to validate the top ones.
+
+### 8. Explore
 
 ```sh
 uv run <skill-dir>/scripts/server.py        # http://127.0.0.1:8095
 ```
 
-Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
+Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; **Motivations**, **Nudges** and **Frictions** views that stack rank each by monthly search volume, with its share of the market, and a **Topics** view with all three side by side; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
 
 ## Output
 
-Tell the user, briefly: how many queries were found per source, how many were cut and why, how many SERPs were fetched and what it cost, how many clusters, how many SERPs and clusters are low competition, what the labels show, and the app URL. Name the three to five clusters that look most worth acting on and say why.
+Tell the user, briefly: how many queries were found per source, how many were cut and why, how many SERPs were fetched and what it cost, how many clusters, how many SERPs and clusters are low competition, what the labels show, the top motivations, nudges and frictions by search volume, and the app URL. Name the three to five clusters that look most worth acting on and say why.
 
 ## Don't
 
@@ -113,4 +130,5 @@ Tell the user, briefly: how many queries were found per source, how many were cu
 - Don't fetch SERPs for an uncleaned list.
 - Don't invent volumes, labels or places. A query with no volume has none; say which source would supply it.
 - Don't put project knowledge anywhere but `taxonomy.json`.
+- Don't give a topic a friction or a nudge the queries and results don't show. Null is the common answer for friction.
 - Don't call a SERP or cluster low competition on any basis but the `competition` step's flag, and say what the flag means when you report it.

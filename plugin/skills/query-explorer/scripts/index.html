@@ -479,6 +479,7 @@
     if (f === "num") return v == null ? DASH : fmtN(v);
     if (f === "bool") return v == null ? DASH : (v ? "✓" : "");
     if (f === "pct") return v == null ? DASH : Math.round(v) + "%";
+    if (f === "pct1") return v == null ? DASH : Number(v).toFixed(1) + "%";
     return (v == null || v === "") ? DASH : esc(v);
   }
 
@@ -733,7 +734,7 @@
   }
 
   // ---------- table ----------
-  var NUMFMT = { vol: 1, num: 1, kd: 1, money: 1, pct: 1 };
+  var NUMFMT = { vol: 1, num: 1, kd: 1, money: 1, pct: 1, pct1: 1 };
 
   function render(d) {
     total = d.total;

@@ -53,6 +53,10 @@ def load() -> None:
 
     con.execute(f"ATTACH '{DB_PATH}' AS src (READ_ONLY)")
     try:
+        meta = dict(con.execute("SELECT key, value FROM src.meta").fetchall())
+        by = meta.get("needs_by", "cluster")
+        valid = by == "cluster" or by in {f["key"] for f in label_fields}
+        topic = "coalesce(c.cluster, q.query)" if by == "cluster" or not valid else f"l.{by}"
         pivots = "".join(f", max(value) FILTER (field = '{f['key']}') AS {f['key']}" for f in label_fields)
         label_cols = "".join(f", l.{f['key']}" for f in label_fields)
         con.execute(f"""
@@ -73,6 +77,7 @@ def load() -> None:
                    cc.low_competition AS cluster_low_competition,
                    sp.has_ai_overview, sp.has_local_pack, sp.paa_count, sp.ads_count,
                    sp.features AS serp_features, t.top_domains,
+                   {topic} AS topic, n.nudge, n.motivation, n.friction,
                    g.place_raw AS place, g.city, g.state, g.county, g.metro,
                    g.city_population, g.metro_population, g.geo_match, g.location_class
                    {label_cols}
@@ -82,6 +87,7 @@ def load() -> None:
             LEFT JOIN src.low_competition lc USING (query)
             LEFT JOIN src.cluster_competition cc ON cc.cluster = c.cluster
             LEFT JOIN src.geo g USING (query) LEFT JOIN l USING (query)
+            LEFT JOIN src.needs n ON n.topic = {topic}
         """)
     finally:
         con.execute("DETACH src")
@@ -94,6 +100,10 @@ def load() -> None:
         ("cluster_low_competition", "Low-competition cluster", "cluster_low_competition", "bool"),
         ("low_competition_vetted", "Low competition (vetted domain)", "low_competition_vetted", "bool"),
         ("low_competition_domains", "Low-competition domains", "low_competition_domains", "text"),
+        ("motivation", "Motivation / user need", "motivation", "enum"),
+        ("nudge", "Intrinsic nudge", "nudge", "enum"),
+        ("friction", "Friction", "friction", "enum"),
+        ("topic", "Topic", "topic", "text"),
         ("status", "Status", "status", "enum"),
         ("cut_reason", "Cut reason", "cut_reason", "enum"),
         ("sources", "Found by", "sources", "enum"),
@@ -141,6 +151,17 @@ def load() -> None:
         if all(k in known for k in combo):
             views.append(("_".join(combo), " × ".join(known[k][0] for k in combo),
                           [(f"coalesce(CAST({known[k][1]} AS VARCHAR), '(none)')", k, known[k][0]) for k in combo]))
+    if has("motivation") or has("nudge") or has("friction"):
+        # the stack ranks: each view sorts by monthly search volume, biggest first
+        views += [
+            ("motivation", "Motivations", [("coalesce(motivation, '(none)')", "motivation", "Motivation / user need")]),
+            ("nudge", "Nudges", [("coalesce(nudge, '(none)')", "nudge", "Intrinsic nudge")]),
+            ("friction", "Frictions", [("coalesce(friction, '(none)')", "friction", "Friction")]),
+            ("topic", "Topics", [("topic", "topic", "Topic"),
+                                 ("coalesce(nudge, '')", "nudge", "Intrinsic nudge"),
+                                 ("coalesce(motivation, '')", "motivation", "Motivation / user need"),
+                                 ("coalesce(friction, '')", "friction", "Friction")]),
+        ]
     if geo:
         views.append(("metro", "Metros", [("coalesce(metro, state, '(' || location_class || ')')", "metro", "Metro")]))
     views.append(("sources", "Found by", [("sources", "sources", "Found by")]))
@@ -155,6 +176,8 @@ def load() -> None:
         aggregates=[
             ("n", "Queries", "count(*)", "num", "true"),
             ("volume", "Volume / mo", "sum(volume)", "vol", None),
+            ("share", "Share of volume", "round(100.0 * sum(volume) / nullif(sum(sum(volume)) OVER (), 0), 1)", "pct1", None),
+            ("topics", "Topics", "count(DISTINCT topic)", "num", None),
             ("kd", "Median KD", "median(difficulty)", "kd", None),
             ("cpc", "Mean CPC", "round(avg(cpc), 2)", "money", None),
             ("serps", "SERPs", "count(*) FILTER (serp_fetched)", "num", None),

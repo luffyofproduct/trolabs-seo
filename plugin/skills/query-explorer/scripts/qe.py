@@ -29,6 +29,7 @@ Commands, in pipeline order:
     taxonomy                  sample for proposing labels / validate taxonomy.json
     label                     plan, export batches, import results
     geo                       map the place each query names to city / county / metro / population
+    needs                     map each topic to a nudge, a motivation and a friction, for stack ranking
     status                    where the project stands
 
 No command knows anything about a niche. Project knowledge lives in taxonomy.json.
@@ -121,6 +122,9 @@ CREATE TABLE IF NOT EXISTS geo (
     metro VARCHAR, metro_type VARCHAR, city_population BIGINT, metro_population BIGINT,
     geo_match VARCHAR,       -- name_state | unique_name | county | state | largest_same_name | largest_same_county
     location_class VARCHAR   -- national | us_matched | us_region | foreign | unresolved
+);
+CREATE TABLE IF NOT EXISTS needs (          -- one row per topic: why people search it
+    topic VARCHAR PRIMARY KEY, nudge VARCHAR, motivation VARCHAR, friction VARCHAR
 );
 CREATE TABLE IF NOT EXISTS meta (key VARCHAR PRIMARY KEY, value VARCHAR);
 """
@@ -784,7 +788,8 @@ RESERVED = {"query", "status", "cut_reason", "volume", "cpc", "difficulty", "sou
             "cluster", "cluster_size", "low_competition", "low_competition_vetted",
             "low_competition_domains", "cluster_low_competition", "serp",
             "place", "place_state", "city", "state", "county", "metro", "city_population",
-            "metro_population", "geo_match", "location_class"}
+            "metro_population", "geo_match", "location_class",
+            "topic", "nudge", "motivation", "friction"}
 
 # Labeled on every project, whatever the taxonomy says: the model only copies out
 # the place as written; `qe.py geo` does all the matching against reference data.
@@ -1077,6 +1082,192 @@ def cmd_geo(p: Project, args) -> None:
 
 
 # ---------------------------------------------------------------------------
+# User needs: topic -> intrinsic nudge, motivation, friction
+# ---------------------------------------------------------------------------
+
+NEED_KINDS = ("nudge", "motivation", "friction")
+CANON_KEYS = {"nudge": "nudges", "motivation": "motivations", "friction": "frictions"}
+
+# Same meanings as the user-research skill. Kept in step with it by hand.
+NEEDS_DEFINITIONS = """\
+**Motivation / user need** — the underlying reason a person would consider the action at all. It is
+stable: it was there before they started looking, and it stays. Write it in the first person, in the
+searcher's own terms: "I want to get a gift for someone who just got engaged and need inspiration."
+
+**Intrinsic nudge** — the moment that turns a standing motivation into action: what just happened, or
+what they just realised, that makes them search *now*. The motivation explains why; the nudge explains
+why today. Write it as the situation: "Someone in my personal life just got engaged."
+
+**Friction** — anything that gets in the way of acting on the motivation: confusion about what the thing
+is or how it works, a decision that is hard or costly to get wrong, an unclear first step, competing
+demands on time or money, something they would have to give up. Write it in the first person: "I don't
+know whether my claim is too small to be worth a lawyer."
+"""
+
+
+def topic_sql(by: str) -> str:
+    """SQL expression for a query's topic, given what topics are built from."""
+    if by == "cluster":
+        return "coalesce(c.cluster, q.query)"
+    return f"(SELECT l.value FROM labels l WHERE l.query = q.query AND l.field = '{by}')"
+
+
+def needs_by(p: Project, con, requested: str | None) -> str:
+    by = requested or (con.execute("SELECT value FROM meta WHERE key = 'needs_by'").fetchone() or ["cluster"])[0]
+    if by != "cluster":
+        keys = [f["key"] for f in p.taxonomy()["fields"]]
+        if by not in keys:
+            sys.exit(f"--by must be 'cluster' or a taxonomy field ({', '.join(keys)})")
+    con.execute("INSERT OR REPLACE INTO meta VALUES ('needs_by', ?)", [by])
+    return by
+
+
+def topic_rows(con, by: str, where: str = "true") -> list:
+    return con.execute(f"""
+        WITH t AS (
+            SELECT {topic_sql(by)} AS topic, q.query, q.volume
+            FROM queries q LEFT JOIN clusters c USING (query) WHERE q.status = 'active')
+        SELECT t.topic, count(*) AS n, coalesce(sum(t.volume), 0) AS volume,
+               (list(t.query ORDER BY t.volume DESC NULLS LAST, t.query))[1:8] AS examples,
+               (SELECT list(o.domain || ' — ' || o.title ORDER BY o.position)
+                FROM serp_organic o
+                WHERE o.query = arg_max(t.query, coalesce(t.volume, 0)) AND o.position <= 5) AS top
+        FROM t WHERE t.topic IS NOT NULL AND {where}
+        GROUP BY 1 ORDER BY volume DESC, n DESC, 1""").fetchall()
+
+
+def topic_digest(r) -> dict:
+    d = {"topic": r[0], "queries": r[1], "volume": r[2], "examples": r[3]}
+    if r[4]:
+        d["top_results"] = r[4]
+    return d
+
+
+def load_canon(p: Project) -> dict:
+    path = p.root / "needs" / "canon.json"
+    if not path.exists():
+        sys.exit(f"{path} not found — write the canonical lists first (see: qe.py needs sample)")
+    canon = json.loads(path.read_text())
+    out = {}
+    for kind, key in CANON_KEYS.items():
+        vals = [str(v).strip() for v in canon.get(key, []) if str(v).strip()]
+        if len(set(vals)) != len(vals):
+            sys.exit(f"needs/canon.json: duplicate statements in {key}")
+        out[kind] = vals
+    if not out["motivation"]:
+        sys.exit("needs/canon.json needs at least one motivation")
+    return out
+
+
+def needs_prompt(p: Project, canon: dict) -> str:
+    ctx = ""
+    if p.taxonomy_path.exists():
+        ctx = (json.loads(p.taxonomy_path.read_text()).get("context") or "").strip()
+    lines = ["# Mapping topics to user needs", ""]
+    if ctx:
+        lines += [ctx, ""]
+    lines += ["Each input line is one topic: a group of search queries that belong together, with how many",
+              "queries it holds, their combined monthly search volume, example queries and — when a SERP",
+              "was fetched — the top results. For each topic say why people search it.", "",
+              NEEDS_DEFINITIONS,
+              "These are read off the queries and the results, not heard from users: pick what the wording",
+              "and the ranking pages show, and use null when a topic shows no nudge or no friction. Most",
+              "topics show no friction. Do not invent one.", "",
+              "Choose every value from the lists below, copied exactly, or null. Topics that share a need",
+              "must get the same statement — that is what lets them be added up.", ""]
+    for kind in NEED_KINDS:
+        lines.append(f"## {CANON_KEYS[kind].capitalize()}")
+        lines += [f"- {v}" for v in canon[kind]] or ["(none defined — use null)"]
+        lines.append("")
+    lines += ["## Output", "", "One JSON object per topic, one per line (JSONL), nothing else:", "",
+              '`{"topic": "<echoed exactly>", "nudge": … , "motivation": … , "friction": …}`', "",
+              "If no listed motivation fits a topic, use null and it will be reported, so the list can be extended."]
+    return "\n".join(lines) + "\n"
+
+
+def cmd_needs(p: Project, args) -> None:
+    con = p.connect()
+    by = needs_by(p, con, args.by)
+    ndir = p.root / "needs"
+
+    if args.action == "sample":                      # the biggest topics, for drafting canon.json
+        rows = topic_rows(con, by)
+        print(f"# {len(rows)} topics (by {by}); the top {min(args.n, len(rows))} by volume:", file=sys.stderr)
+        for r in rows[: args.n]:
+            print(json.dumps(topic_digest(r), ensure_ascii=False))
+        return
+
+    canon = load_canon(p)
+    if args.action == "check":
+        print("canon ok: " + ", ".join(f"{len(canon[k])} {CANON_KEYS[k]}" for k in NEED_KINDS))
+        return
+
+    if args.action == "export":
+        todo, done = ndir / "todo", ndir / "done"
+        for d in (todo, done):
+            d.mkdir(parents=True, exist_ok=True)
+        for f in todo.glob("batch-*.jsonl"):
+            f.unlink()
+        rows = topic_rows(con, by, "t.topic NOT IN (SELECT topic FROM needs)")
+        for i in range(0, len(rows), args.size):
+            with open(todo / f"batch-{i // args.size + 1:04d}.jsonl", "w") as fh:
+                for r in rows[i:i + args.size]:
+                    fh.write(json.dumps(topic_digest(r), ensure_ascii=False) + "\n")
+        (ndir / "PROMPT.md").write_text(needs_prompt(p, canon))
+        print(f"{len(rows)} topics -> {-(-len(rows) // args.size)} batches in {todo}")
+        print(f"instructions: {ndir / 'PROMPT.md'}\nwrite each result to {done}/<same file name>")
+        return
+
+    # import
+    files = [Path(f) for f in args.files] or sorted((ndir / "done").glob("*.jsonl"))
+    topics = {r[0] for r in topic_rows(con, by)}
+    ok, bad = 0, []
+    for f in files:
+        for line in f.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                bad.append((f.name, line[:60], "not JSON"))
+                continue
+            topic = r.get("topic")
+            if topic not in topics:
+                bad.append((f.name, str(topic), "not a topic of this project"))
+                continue
+            vals, row_ok = {}, True
+            for kind in NEED_KINDS:
+                v = r.get(kind)
+                v = None if v is None or str(v).strip().lower() in ("", "null", "none") else str(v).strip()
+                if v is not None and v not in canon[kind]:
+                    bad.append((f.name, topic, f"{kind} is not in needs/canon.json: {v[:60]!r}"))
+                    row_ok = False
+                vals[kind] = v
+            if row_ok:
+                con.execute("INSERT OR REPLACE INTO needs VALUES (?, ?, ?, ?)",
+                            [topic, vals["nudge"], vals["motivation"], vals["friction"]])
+                ok += 1
+    con.execute("DELETE FROM needs WHERE topic NOT IN (SELECT unnest(?))", [list(topics)])
+    left = len(topics) - con.execute("SELECT count(*) FROM needs").fetchone()[0]
+    no_mot = con.execute("SELECT count(*) FROM needs WHERE motivation IS NULL").fetchone()[0]
+    print(f"{ok} topics mapped from {len(files)} files; {left} topics still unmapped; "
+          f"{no_mot} mapped with no motivation (extend needs/canon.json if they share one)")
+    for kind in NEED_KINDS:
+        print(f"\n{CANON_KEYS[kind]}, by monthly search volume:")
+        for stmt, n_topics, n_q, vol in con.execute(f"""
+                WITH t AS (SELECT {topic_sql(by)} AS topic, q.volume
+                           FROM queries q LEFT JOIN clusters c USING (query) WHERE q.status = 'active')
+                SELECT n.{kind}, count(DISTINCT t.topic), count(*), coalesce(sum(t.volume), 0)
+                FROM t JOIN needs n USING (topic) WHERE n.{kind} IS NOT NULL
+                GROUP BY 1 ORDER BY 4 DESC LIMIT 8""").fetchall():
+            print(f"  {vol:>8,}  {stmt}  ({n_topics} topics, {n_q} queries)")
+    if bad:
+        print(f"\n{len(bad)} problems:")
+        for name, t, why in bad[:20]:
+            print(f"  {name}: {t} — {why}")
+
+
+# ---------------------------------------------------------------------------
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -1130,13 +1321,18 @@ def main() -> None:
                    help="largest job to label inside the agent session")
 
     sub.add_parser("geo")
+    s = sub.add_parser("needs", help="topic -> nudge / motivation / friction")
+    s.add_argument("action", choices=["sample", "check", "export", "import"]); s.add_argument("files", nargs="*")
+    s.add_argument("--by", help="what a topic is: 'cluster' (default) or a taxonomy field key")
+    s.add_argument("--n", type=int, default=150, help="sample: how many of the biggest topics to print")
+    s.add_argument("--size", type=int, default=150, help="export: topics per batch")
 
     args = ap.parse_args()
     handler = {"init": cmd_init, "status": cmd_status, "discover": cmd_discover, "add": cmd_add,
                "review": cmd_review, "cut": cmd_cut, "cuts": cmd_cuts, "keep": cmd_keep,
                "estimate": cmd_estimate, "serps": cmd_serps, "cluster": cmd_cluster,
                "competition": cmd_competition, "vet": cmd_vet, "taxonomy": cmd_taxonomy,
-               "label": cmd_label, "geo": cmd_geo}[args.cmd]
+               "label": cmd_label, "geo": cmd_geo, "needs": cmd_needs}[args.cmd]
     handler(Project(args.dir), args)
 
 
