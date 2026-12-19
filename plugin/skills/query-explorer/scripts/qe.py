@@ -105,7 +105,7 @@ CREATE TABLE IF NOT EXISTS serp_extras (        -- what else Google put on the p
     paa VARCHAR,            -- People-also-ask questions
     related VARCHAR,        -- related searches
     local_pack VARCHAR,     -- businesses in the local pack
-    ai_overview VARCHAR     -- opening text of the AI Overview, when Google shows one
+    ai_overview VARCHAR     -- text of the AI Overview, when Google shows one and it was captured
 );
 CREATE TABLE IF NOT EXISTS clusters (query VARCHAR PRIMARY KEY, cluster VARCHAR, cluster_size INTEGER);
 CREATE TABLE IF NOT EXISTS domains (
@@ -151,6 +151,7 @@ class Project:
             sys.exit(f"{self.root} is not a Query Explorer project — run: qe.py init")
         con = duckdb.connect(str(self.db_path))
         con.execute(SCHEMA)
+        con.execute("ALTER TABLE serp_extras ADD COLUMN IF NOT EXISTS ai_sources VARCHAR")   # cited domains
         return con
 
     def taxonomy(self) -> dict:
@@ -470,6 +471,14 @@ def cmd_estimate(p: Project, args) -> None:
     print(f"active queries:      {active}")
     print(f"already have a SERP: {active - len(todo)}")
     print(f"SERPs to fetch:      {len(todo)}  (= SerpAPI searches, 1 credit each)")
+    with_text, token_only = con.execute("""
+        SELECT count(*) FILTER (x.ai_overview IS NOT NULL),
+               count(*) FILTER (s.has_ai_overview AND x.ai_overview IS NULL)
+        FROM serps s JOIN queries q ON q.query = s.query AND q.status = 'active'
+        LEFT JOIN serp_extras x ON x.query = s.query""").fetchone()
+    print(f"AI Overview text:    captured for {with_text}; shown by Google but not captured for {token_only}")
+    print(f"  with --ai-overviews the fetch may cost up to {2 * len(todo)} (one extra search per overview that "
+          f"arrives without text); --refetch-ai-overviews would add {2 * token_only} for the {token_only} already stored")
     if proposed:
         print(f"note: {proposed} proposed cuts are still unreviewed — run `cuts`, get the user's QA, then `cuts apply`")
     if os.environ.get("SERPAPI_API_KEY"):
@@ -494,6 +503,39 @@ def raw_name(query: str, location: str) -> str:
     return f"{slug}-{hashlib.sha1(f'{query}|{location}'.encode()).hexdigest()[:8]}.json.gz"
 
 
+def ai_overview_text(aio: dict) -> str:
+    """The AI Overview as plain text: headings, paragraphs and list items, in order."""
+    out = []
+
+    def walk(blocks):
+        for b in blocks or []:
+            if not isinstance(b, dict):
+                continue
+            kind = b.get("type")
+            if kind == "heading" and b.get("snippet"):
+                out.append(f"## {b['snippet']}")
+            elif kind == "list":
+                for item in b.get("list") or []:
+                    text = " — ".join(x for x in (item.get("title"), item.get("snippet")) if x)
+                    if text:
+                        out.append(f"- {text}")
+                    walk(item.get("text_blocks"))
+            elif kind != "code_block" and b.get("snippet"):
+                out.append(b["snippet"])
+            if kind != "list":
+                walk(b.get("text_blocks"))
+
+    walk(aio.get("text_blocks"))
+    return "\n".join(out)
+
+
+def ai_overview_pending(payload: dict) -> str | None:
+    """The page token, when Google showed an AI Overview but the search returned no text for it.
+    SerpAPI then needs a second request, within a minute, which costs a search of its own."""
+    aio = payload.get("ai_overview") or {}
+    return aio.get("page_token") if not aio.get("text_blocks") else None
+
+
 def store_serp(con, query: str, payload: dict, raw_file: str) -> None:
     sp = payload.get("search_parameters", {})
     organic = payload.get("organic_results", [])
@@ -514,14 +556,15 @@ def store_serp(con, query: str, payload: dict, raw_file: str) -> None:
     local = payload.get("local_results")
     local = local.get("places", []) if isinstance(local, dict) else (local or [])
     aio = payload.get("ai_overview") or {}
-    aio_text = " ".join(b.get("snippet", "") for b in aio.get("text_blocks", []) if isinstance(b, dict))[:600]
     dump = lambda xs: json.dumps([x for x in xs if x], ensure_ascii=False) if xs else None   # noqa: E731
-    con.execute("INSERT OR REPLACE INTO serp_extras VALUES (?, ?, ?, ?, ?)", [
+    sources = list(dict.fromkeys(domain_of(r.get("link") or "") for r in aio.get("references") or []))
+    con.execute("""INSERT OR REPLACE INTO serp_extras (query, paa, related, local_pack, ai_overview, ai_sources)
+                   VALUES (?, ?, ?, ?, ?, ?)""", [
         query,
         dump([r.get("question") for r in payload.get("related_questions") or []][:8]),
         dump([r.get("query") for r in payload.get("related_searches") or []][:10]),
         dump([r.get("title") for r in local if isinstance(r, dict)][:5]),
-        aio_text or None])
+        ai_overview_text(aio)[:4000] or None, dump(sources[:8])])
 
 
 def cmd_serps(p: Project, args) -> None:
@@ -555,40 +598,81 @@ def cmd_serps(p: Project, args) -> None:
         print(f"imported {n} SERP payloads from {args.import_dir}")
         return
 
+    key_needed = True
+    refetch = []
+    if args.refetch_ai_overviews:        # SERPs already stored whose overview text was never captured
+        for q, raw in con.execute("""SELECT s.query, s.raw_file FROM serps s JOIN queries q USING (query)
+                                     WHERE q.status = 'active'""").fetchall():
+            path = p.raw / (raw or "")
+            if raw and path.exists() and ai_overview_pending(json.load(gzip.open(path))):
+                refetch.append(q)
     todo = pending_serps(con)
-    if not todo:
+    if not todo and not refetch:
         print("every active query already has a SERP")
         return
-    if args.max is None or args.max < len(todo):
-        sys.exit(f"{len(todo)} SERPs to fetch = {len(todo)} SerpAPI credits. This command spends them only "
-                 f"when told the number: re-run with --max {len(todo)} after the user has approved it "
-                 f"(or a smaller --max with --partial to fetch the highest-volume ones first).")
+    floor = len(todo) + 2 * len(refetch)
+    worst = floor + (len(todo) if args.ai_overviews else 0)
+    if args.max is None or (args.max < floor and not args.partial):
+        extra = ""
+        if args.ai_overviews or refetch:
+            extra = (f" With AI Overview text it is up to {worst}: one more search for each SERP whose overview "
+                     f"comes back without its text" +
+                     (f", and two for each of the {len(refetch)} stored SERPs being re-fetched" if refetch else "") + ".")
+        sys.exit(f"{len(todo)} SERPs to fetch = {len(todo)} SerpAPI credits.{extra} This command spends them only "
+                 f"when told the ceiling: re-run with --max <number> after the user has approved it "
+                 f"(--partial with a smaller --max fetches the highest-volume ones first).")
     if args.partial:
         todo = todo[: args.max]
+        refetch = []
     key = serpapi_key()
+    import threading
+    lock = threading.Lock()
+    budget = {"left": args.max - len(todo) - len(refetch)}     # what remains for AI Overview follow-ups
+    stats = {"overviews": 0, "skipped": 0}
 
-    def fetch(q: str):
+    def get(params: dict) -> bytes:
+        with urllib.request.urlopen("https://serpapi.com/search.json?" + urllib.parse.urlencode(params),
+                                    timeout=90, context=SSL_CTX) as resp:
+            return resp.read()
+
+    def fetch(q: str, force: bool = False):
         name = raw_name(q, args.location)
         path = p.raw / name
-        if path.exists():                                # fetched before, parse again from disk
+        if path.exists() and not force:                  # fetched before, parse again from disk
             return q, json.load(gzip.open(path)), name, None
         params = {"engine": "google", "q": q, "api_key": key, "gl": args.gl, "hl": args.hl,
                   "device": args.device, "num": 10}
         if args.location:
             params["location"] = args.location
         try:
-            with urllib.request.urlopen("https://serpapi.com/search.json?" + urllib.parse.urlencode(params),
-                                        timeout=90, context=SSL_CTX) as resp:
-                body = resp.read()
+            payload = json.loads(get(params))
+            token = ai_overview_pending(payload)
+            if token and (args.ai_overviews or force):
+                with lock:                               # the follow-up is a search of its own
+                    ok = budget["left"] > 0
+                    budget["left"] -= ok
+                if ok:
+                    try:                                 # the token dies within a minute: ask now
+                        more = json.loads(get({"engine": "google_ai_overview", "page_token": token, "api_key": key}))
+                        if (more.get("ai_overview") or {}).get("text_blocks"):
+                            payload["ai_overview"] = {**more["ai_overview"], "page_token": token}
+                            with lock:
+                                stats["overviews"] += 1
+                    except Exception:  # noqa: BLE001 — keep the SERP even if the overview fails
+                        pass
+                else:
+                    with lock:
+                        stats["skipped"] += 1
             with gzip.open(path, "wb") as fh:            # to disk before anything is parsed
-                fh.write(body)
-            return q, json.loads(body), name, None
+                fh.write(json.dumps(payload).encode())
+            return q, payload, name, None
         except Exception as e:  # noqa: BLE001
             return q, None, name, f"{type(e).__name__}: {str(e)[:80]}".replace(key, "***")
 
     ok = failed = 0
+    jobs = [(q, False) for q in todo] + [(q, True) for q in refetch]
     with ThreadPoolExecutor(max_workers=6) as pool:      # DB writes stay on this thread
-        for fut in as_completed([pool.submit(fetch, q) for q in todo]):
+        for fut in as_completed([pool.submit(fetch, q, force) for q, force in jobs]):
             q, payload, name, err = fut.result()
             if err or payload is None or payload.get("error"):
                 failed += 1
@@ -597,8 +681,16 @@ def cmd_serps(p: Project, args) -> None:
             store_serp(con, q, payload, name)
             ok += 1
             if ok % 25 == 0:
-                print(f"  {ok}/{len(todo)} fetched")
+                print(f"  {ok}/{len(jobs)} fetched")
     print(f"{ok} SERPs stored, {failed} failed (re-run to retry the failures)")
+    if args.ai_overviews or refetch:
+        print(f"AI Overview text captured by a follow-up search for {stats['overviews']} of them"
+              + (f"; {stats['skipped']} left without it because the ceiling was reached" if stats["skipped"] else ""))
+    with_text, token_only = con.execute("""
+        SELECT count(*) FILTER (x.ai_overview IS NOT NULL),
+               count(*) FILTER (s.has_ai_overview AND x.ai_overview IS NULL)
+        FROM serps s LEFT JOIN serp_extras x USING (query)""").fetchone()
+    print(f"AI Overviews: {with_text} with text, {token_only} shown by Google but text not captured")
 
 
 # ---------------------------------------------------------------------------
@@ -846,14 +938,14 @@ def digest_sql(where: str) -> str:
         SELECT q.query, q.volume, c.cluster, s.features,
                (SELECT list({{'d': o.domain, 't': o.title, 's': o.snippet}} ORDER BY o.position)
                 FROM serp_organic o WHERE o.query = q.query AND o.position <= 6) AS top,
-               x.paa, x.related, x.local_pack, x.ai_overview
+               x.paa, x.related, x.local_pack, x.ai_overview, x.ai_sources, s.has_ai_overview
         FROM queries q LEFT JOIN clusters c USING (query) LEFT JOIN serps s USING (query)
         LEFT JOIN serp_extras x USING (query)
         WHERE q.status = 'active' AND {where}
     """
 
 
-def serp_block(features, top, paa, related, local_pack, ai_overview) -> dict:
+def serp_block(features, top, paa, related, local_pack, ai_overview, ai_sources=None, has_aio=False) -> dict:
     """The SERP as the model reads it. Shared by the label and user-needs passes."""
     d = {}
     if features:
@@ -861,7 +953,11 @@ def serp_block(features, top, paa, related, local_pack, ai_overview) -> dict:
     if top:
         d["top_results"] = [f"{t['d']} — {t['t']}" + (f" :: {t['s'][:140]}" if t.get("s") else "") for t in top]
     if ai_overview:
-        d["ai_overview"] = ai_overview[:400]
+        d["ai_overview"] = ai_overview[:1800]
+        if ai_sources:
+            d["ai_overview_sources"] = json.loads(ai_sources)
+    elif has_aio:
+        d["ai_overview"] = "(Google shows an AI Overview for this query; its text was not captured)"
     for key, raw, n in (("people_also_ask", paa, 5), ("related_searches", related, 6), ("local_pack", local_pack, 3)):
         if raw:
             d[key] = json.loads(raw)[:n]
@@ -874,7 +970,7 @@ def digest_row(r) -> dict:
         d["volume"] = r[1]
     if r[2] and r[2] != r[0]:
         d["cluster"] = r[2]
-    d.update(serp_block(*r[3:9]))
+    d.update(serp_block(*r[3:11]))
     return d
 
 
@@ -916,6 +1012,9 @@ def labeling_prompt(t: dict) -> str:
               "and which follow-up questions people ask. Read that first and label what it shows, even where",
               "the wording of the query alone would suggest something else. A query with no SERP data is",
               "labeled from its wording and its cluster.", "",
+              "When `ai_overview` is present, always read it. It is Google's own answer to the query: what",
+              "it chose to explain, in what order, under which headings, and which sites it cites, show what",
+              "Google's systems think has to be addressed for this searcher. Weigh it with the titles.", "",
               "Start with the titles of the ranking pages. Taken together they say who Google thinks is",
               "searching and what that person wants to see: a firm to hire, a template to copy, a definition,",
               "a tool, a forum of people in the same spot. Ask what one page would have to be to sit among",
@@ -1214,7 +1313,7 @@ def topic_digest(con, r) -> dict:
         SELECT s.features,
                (SELECT list({'d': o.domain, 't': o.title, 's': o.snippet} ORDER BY o.position)
                 FROM serp_organic o WHERE o.query = s.query AND o.position <= 6),
-               x.paa, x.related, x.local_pack, x.ai_overview
+               x.paa, x.related, x.local_pack, x.ai_overview, x.ai_sources, s.has_ai_overview
         FROM serps s LEFT JOIN serp_extras x USING (query) WHERE s.query = ?""", [r[4]]).fetchone()
     if serp:
         d["serp_of"] = r[4]
@@ -1251,6 +1350,9 @@ def needs_prompt(p: Project, canon: dict) -> str:
               "People-also-ask questions, related searches and local pack. For each topic say why people",
               "search it. Read the SERP first: the pages Google ranks and the questions people ask next show",
               "what the searcher is after and what is in their way, more reliably than the wording does.", "",
+              "When `ai_overview` is present, always read it: it is Google's own answer, and what it explains,",
+              "warns about and lists as steps or options is the most direct statement of what Google thinks",
+              "this searcher needs to know. Its caveats and 'it depends' passages are where frictions show.", "",
               "Start with the titles of the ranking pages: together they say who Google thinks is searching",
               "and what that person wants to see. The motivation is what those pages promise to deliver; a",
               "friction shows up as what they reassure about or explain (cost, whether it is worth it, how to",
@@ -1389,6 +1491,10 @@ def main() -> None:
     s.add_argument("--partial", action="store_true", help="with a --max below the total, fetch the top ones")
     s.add_argument("--import-dir", help="parse existing SerpAPI payloads (*.json.gz) and spend nothing")
     s.add_argument("--reparse", action="store_true", help="re-read every stored payload from disk; spends nothing")
+    s.add_argument("--ai-overviews", action="store_true",
+                   help="when an AI Overview comes back without its text, spend one more search to get it")
+    s.add_argument("--refetch-ai-overviews", action="store_true",
+                   help="re-fetch stored SERPs whose AI Overview text was never captured (two searches each)")
     s.add_argument("--gl", default="us"); s.add_argument("--hl", default="en")
     s.add_argument("--device", default="desktop", choices=["desktop", "mobile"])
     s.add_argument("--location", default="United States")

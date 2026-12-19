@@ -78,6 +78,7 @@ def load() -> None:
                    sp.has_ai_overview, sp.has_local_pack, sp.paa_count, sp.ads_count,
                    sp.features AS serp_features, t.top_domains,
                    x.paa AS people_also_ask, x.related AS related_searches,
+                   x.ai_overview AS ai_overview_text, x.ai_sources AS ai_overview_sources,
                    {topic} AS topic, n.nudge, n.motivation, n.friction,
                    g.place_raw AS place, g.city, g.state, g.county, g.metro,
                    g.city_population, g.metro_population, g.geo_match, g.location_class
@@ -118,6 +119,8 @@ def load() -> None:
         ("serp_fetched", "SERP fetched", "serp_fetched", "bool"),
         ("top_domains", "Top domains", "top_domains", "text"),
         ("serp_features", "SERP features", "serp_features", "text"),
+        ("ai_overview_text", "AI Overview text", "ai_overview_text", "text"),
+        ("ai_overview_sources", "AI Overview sources", "ai_overview_sources", "text"),
         ("people_also_ask", "People also ask", "people_also_ask", "text"),
         ("related_searches", "Related searches", "related_searches", "text"),
         ("ai_overview", "AI Overview", "has_ai_overview", "bool"),
