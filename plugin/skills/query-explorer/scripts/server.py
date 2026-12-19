@@ -53,8 +53,6 @@ def load() -> None:
 
     con.execute(f"ATTACH '{DB_PATH}' AS src (READ_ONLY)")
     try:
-        meta = dict(con.execute("SELECT key, value FROM src.meta").fetchall())
-        max_age = float(meta.get("max_age_years", 3))
         pivots = "".join(f", max(value) FILTER (field = '{f['key']}') AS {f['key']}" for f in label_fields)
         label_cols = "".join(f", l.{f['key']}" for f in label_fields)
         con.execute(f"""
@@ -63,14 +61,6 @@ def load() -> None:
                 SELECT query, string_agg(DISTINCT source, '+' ORDER BY source) AS sources,
                        string_agg(DISTINCT nullif(seed, ''), ' | ' ORDER BY nullif(seed, '')) AS seeds
                 FROM src.query_sources GROUP BY 1),
-            y AS (
-                SELECT o.query,
-                       coalesce(bool_or(d.age_years < {max_age}), false) AS low_comp,
-                       coalesce(bool_or(d.age_years < {max_age} AND d.vetted), false) AS low_comp_vetted,
-                       string_agg(DISTINCT d.domain || ' (' || d.age_years || 'y)', ', ')
-                           FILTER (d.age_years < {max_age}) AS young_domains
-                FROM src.serp_organic o LEFT JOIN src.domains d ON d.domain = o.site
-                WHERE o.position <= 10 GROUP BY 1),
             t AS (
                 SELECT query, string_agg(domain, ', ' ORDER BY position) FILTER (position <= 5) AS top_domains
                 FROM src.serp_organic GROUP BY 1),
@@ -79,8 +69,8 @@ def load() -> None:
                    s.sources, s.seeds,
                    c.cluster, c.cluster_size,
                    sp.query IS NOT NULL AS serp_fetched,
-                   y.low_comp, y.low_comp_vetted, y.young_domains,
-                   bool_or(y.low_comp) OVER (PARTITION BY c.cluster) AS cluster_low_comp,
+                   lc.low_competition, lc.low_competition_vetted, lc.low_competition_domains,
+                   cc.low_competition AS cluster_low_competition,
                    sp.has_ai_overview, sp.has_local_pack, sp.paa_count, sp.ads_count,
                    sp.features AS serp_features, t.top_domains,
                    g.place_raw AS place, g.city, g.state, g.county, g.metro,
@@ -88,7 +78,9 @@ def load() -> None:
                    {label_cols}
             FROM src.queries q
             LEFT JOIN s USING (query) LEFT JOIN src.clusters c USING (query)
-            LEFT JOIN src.serps sp USING (query) LEFT JOIN y USING (query) LEFT JOIN t USING (query)
+            LEFT JOIN src.serps sp USING (query) LEFT JOIN t USING (query)
+            LEFT JOIN src.low_competition lc USING (query)
+            LEFT JOIN src.cluster_competition cc ON cc.cluster = c.cluster
             LEFT JOIN src.geo g USING (query) LEFT JOIN l USING (query)
         """)
     finally:
@@ -98,6 +90,10 @@ def load() -> None:
     lab = [(f["key"], f["label"], f["key"], "enum" if f["type"] == "enum" else "text") for f in label_fields]
     # filterable fields: (key, label, sql column, type)
     fields = [("query", "Query", "query", "text")] + lab + [
+        ("low_competition", "Low competition", "low_competition", "bool"),
+        ("cluster_low_competition", "Low-competition cluster", "cluster_low_competition", "bool"),
+        ("low_competition_vetted", "Low competition (vetted domain)", "low_competition_vetted", "bool"),
+        ("low_competition_domains", "Low-competition domains", "low_competition_domains", "text"),
         ("status", "Status", "status", "enum"),
         ("cut_reason", "Cut reason", "cut_reason", "enum"),
         ("sources", "Found by", "sources", "enum"),
@@ -108,10 +104,6 @@ def load() -> None:
         ("cluster", "Cluster", "cluster", "text"),
         ("cluster_size", "Cluster size", "cluster_size", "num"),
         ("serp_fetched", "SERP fetched", "serp_fetched", "bool"),
-        ("low_comp", "Low competition (young domain on page 1)", "low_comp", "bool"),
-        ("low_comp_vetted", "Low competition, vetted domain", "low_comp_vetted", "bool"),
-        ("cluster_low_comp", "Cluster has a low-competition SERP", "cluster_low_comp", "bool"),
-        ("young_domains", "Young domains", "young_domains", "text"),
         ("top_domains", "Top domains", "top_domains", "text"),
         ("serp_features", "SERP features", "serp_features", "text"),
         ("ai_overview", "AI Overview", "has_ai_overview", "bool"),
@@ -138,7 +130,7 @@ def load() -> None:
               ("volume", "Volume / mo", "volume", "vol", None),
               ("kd", "KD", "difficulty", "kd", None),
               ("cpc", "CPC", "cpc", "money", None),
-              ("low_comp", "Low comp", "low_comp", "bool", "young_domains"),
+              ("low_competition", "Low comp", "low_competition", "bool", "low_competition_domains"),
               ("serp", "SERP", "serp_fetched", "bool",
                "'Top: ' || top_domains || coalesce(' · Features: ' || nullif(serp_features, ''), '')")]
 
@@ -166,9 +158,9 @@ def load() -> None:
             ("kd", "Median KD", "median(difficulty)", "kd", None),
             ("cpc", "Mean CPC", "round(avg(cpc), 2)", "money", None),
             ("serps", "SERPs", "count(*) FILTER (serp_fetched)", "num", None),
-            ("low_comp", "Low-comp SERPs", "count(*) FILTER (low_comp)", "num", "low_comp"),
-            ("low_comp_pct", "Low-comp %",
-             "round(100.0 * count(*) FILTER (low_comp) / nullif(count(*) FILTER (serp_fetched), 0))", "pct", None),
+            ("low_competition", "Low-comp SERPs", "count(*) FILTER (low_competition)", "num", "low_competition"),
+            ("low_competition_pct", "Low-comp %",
+             "round(100.0 * count(*) FILTER (low_competition) / nullif(count(*) FILTER (serp_fetched), 0))", "pct", None),
             ("top_query", "Top query", "arg_max(query, coalesce(volume, 0))", "text", None),
         ],
         summary=[
@@ -176,7 +168,8 @@ def load() -> None:
             ("searches / mo", "coalesce(sum(volume), 0)", "vol"),
             ("clusters", "count(DISTINCT cluster)", "num"),
             ("SERPs fetched", "count(*) FILTER (serp_fetched)", "num"),
-            ("low-competition SERPs", "count(*) FILTER (low_comp)", "num"),
+            ("low competition", "count(*) FILTER (low_competition)", "num"),
+            ("low-competition clusters", "count(DISTINCT cluster) FILTER (cluster_low_competition)", "num"),
             ("median KD", "median(difficulty)", "kd"),
             ("mean CPC", "round(avg(cpc), 2)", "money"),
         ],
@@ -184,6 +177,9 @@ def load() -> None:
                       + [("sources", 5)] + ([("location_class", 5)] if geo else [])
                       + [("status", 3)],
         default_rules=[{"field": "status", "op": "is", "value": "active"}],
+        # one-click toggles above the rule list
+        quick_filters=[{"label": "Low competition", "field": "low_competition"},
+                       {"label": "Low-competition clusters", "field": "cluster_low_competition"}],
     )
 
 
@@ -303,7 +299,7 @@ def get_schema():
         fields.append(f)
     return {"title": S["title"], "fields": fields,
             "views": [{"key": k, "label": label} for k, label, _ in S["views"]],
-            "default_rules": S["default_rules"],
+            "default_rules": S["default_rules"], "quick_filters": S["quick_filters"],
             "total": con.execute("SELECT count(*) FROM rows").fetchone()[0]}
 
 

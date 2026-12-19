@@ -165,6 +165,13 @@
   td { padding: 7px 12px 7px 0; border-bottom: 1px solid var(--grid); }
   tbody tr:hover { background: var(--wash); }
   td:first-child { min-width: 240px; }
+  .quick { display: inline-flex; gap: 6px; }
+  .quick button {
+    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 5px 12px;
+    border-radius: 99px; border: 1px solid var(--baseline); background: transparent; color: var(--ink-2);
+  }
+  .quick button:hover { border-color: var(--accent); color: var(--accent-ink); }
+  .quick button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
   td.dim { color: var(--muted); }
   .ydtip { cursor: help; border-bottom: 1px dotted currentColor; }
   .copybtn {
@@ -276,6 +283,7 @@
           <button class="link" type="button" id="addRule">+ Add filter</button>
           <button class="link" type="button" id="clearRules">Clear all</button>
         </div>
+        <span class="quick" id="quick"></span>
         <span class="hint" id="ruleHint"></span>
       </div>
       <div class="rules" id="rules"></div>
@@ -604,10 +612,30 @@
     });
 
     enhanceSelects(box);
+    drawQuick();
 
     el("ruleHint").textContent = rules.length
       ? rules.length + (rules.length === 1 ? " filter" : " filters") + " · matching " + (match === "any" ? "any" : "all")
       : "No filters — showing every query";
+  }
+
+  // one-click toggles: each adds or removes an "is true" rule for its field
+  var QUICK = [];
+  function drawQuick() {
+    var box = el("quick");
+    box.innerHTML = "";
+    QUICK.forEach(function (q) {
+      var on = rules.some(function (r) { return r.field === q.field && r.op === "is_true"; });
+      var b = document.createElement("button");
+      b.type = "button"; b.textContent = q.label;
+      b.setAttribute("aria-pressed", String(on));
+      b.addEventListener("click", function () {
+        if (on) rules = rules.filter(function (r) { return !(r.field === q.field && r.op === "is_true"); });
+        else rules.push({ id: nextId++, field: q.field, op: "is_true", value: "" });
+        drawRules(); apply();
+      });
+      box.appendChild(b);
+    });
   }
 
   function activeRules() {
@@ -814,7 +842,7 @@
 
   // ---------- boot ----------
   function boot(s, keepRules) {
-    FIELDS = s.fields; byKey = {};
+    FIELDS = s.fields; byKey = {}; QUICK = s.quick_filters || [];
     FIELDS.forEach(function (f) { byKey[f.key] = f; });
     document.title = s.title;
     el("title").textContent = s.title;

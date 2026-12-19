@@ -25,7 +25,7 @@ Commands, in pipeline order:
     estimate                  SERPs still to fetch = credits needed
     serps                     fetch (or import) one SERP per active query, full payload kept
     cluster                   group queries that share ranking URLs
-    competition / vet         WHOIS the ranking domains; flag SERPs with a young domain on page 1
+    competition / vet         flag low-competition SERPs and clusters (a young domain ranks on page 1)
     taxonomy                  sample for proposing labels / validate taxonomy.json
     label                     plan, export batches, import results
     geo                       map the place each query names to city / county / metro / population
@@ -58,7 +58,10 @@ import duckdb
 
 SSL_CTX = ssl.create_default_context(cafile=certifi.where())
 
-# ---- "low competition", as defined in the original young-domains script ----
+# ---- Low competition ----------------------------------------------------------
+# A SERP is low competition when a young domain ranks on page 1: a new site got
+# there, so the SERP can be won. A cluster is low competition when any of its
+# SERPs is.
 MAX_AGE_YEARS = 3.0      # a domain registered more recently than this is young
 TOP_N = 10               # … and it has to rank on page 1
 SKIP_FREQ = 15           # a domain ranking for this many queries is a national player: never young
@@ -101,6 +104,16 @@ CREATE TABLE IF NOT EXISTS domains (
     domain VARCHAR PRIMARY KEY, creation_date DATE, age_years DOUBLE,
     whois_status VARCHAR,                    -- ok | no_date | error | skipped
     vetted BOOLEAN DEFAULT false, checked_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS low_competition (     -- one row per query with a SERP
+    query VARCHAR PRIMARY KEY,
+    low_competition BOOLEAN,                 -- a young domain ranks on page 1
+    low_competition_vetted BOOLEAN,          -- … and the user has vetted that domain
+    low_competition_domains VARCHAR          -- the young domains, with their age
+);
+CREATE TABLE IF NOT EXISTS cluster_competition (
+    cluster VARCHAR PRIMARY KEY, serps INTEGER, low_competition_serps INTEGER,
+    low_competition BOOLEAN                  -- at least one of the cluster's SERPs is low competition
 );
 CREATE TABLE IF NOT EXISTS labels (query VARCHAR, field VARCHAR, value VARCHAR, PRIMARY KEY (query, field));
 CREATE TABLE IF NOT EXISTS geo (
@@ -172,8 +185,9 @@ def cmd_status(p: Project, args) -> None:
     with_serp = one("SELECT count(*) FROM queries JOIN serps USING (query) WHERE status = 'active'")
     print(f"SERPs:              {with_serp} of {active} active queries")
     print(f"clusters:           {one('SELECT count(DISTINCT cluster) FROM clusters')}")
-    print(f"domains checked:    {one('SELECT count(*) FROM domains')} "
-          f"({one(f'SELECT count(*) FROM domains WHERE age_years < {MAX_AGE_YEARS}')} young)")
+    print(f"low competition:    {one('SELECT count(*) FROM low_competition WHERE low_competition')} SERPs, "
+          f"{one('SELECT count(*) FROM cluster_competition WHERE low_competition')} clusters "
+          f"({one('SELECT count(*) FROM domains')} domains checked)")
     labeled = one("SELECT count(DISTINCT query) FROM labels JOIN queries USING (query) WHERE status = 'active'")
     print(f"labeled:            {labeled} of {active} active queries")
 
@@ -554,52 +568,51 @@ def cmd_serps(p: Project, args) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Clustering — same URL-overlap method as the keyword-research app
+# Clustering — done by the keyword-research app, through the gateway
 # ---------------------------------------------------------------------------
 
 def cmd_cluster(p: Project, args) -> None:
+    """Send each query's page-1 URLs to the keyword-research app and store its clusters.
+
+    The clustering method lives in that app only, so a change there reaches every
+    project. No SerpAPI searches: the app clusters the SERPs already on disk here."""
     con = p.connect()
-    rows = con.execute(f"""
-        SELECT o.query, o.url FROM serp_organic o JOIN queries q USING (query)
-        WHERE q.status = 'active' AND o.position <= {TOP_N}""").fetchall()
-    urls_by_q, qs_by_url = defaultdict(set), defaultdict(set)
-    for q, url in rows:
-        urls_by_q[q].add(url)
-        qs_by_url[url].add(q)
-
-    parent = {q: q for q in urls_by_q}
-
-    def find(k):
-        while parent[k] != k:
-            parent[k] = parent[parent[k]]
-            k = parent[k]
-        return k
-
-    # only pairs sharing at least one URL can qualify — enumerate via URLs
-    pair_counts = defaultdict(int)
-    for qs in qs_by_url.values():
-        qs = sorted(qs)
-        for i, a in enumerate(qs):
-            for b in qs[i + 1:]:
-                pair_counts[(a, b)] += 1
-    for (a, b), n in pair_counts.items():
-        if n >= args.common_urls:
-            ra, rb = find(a), find(b)
-            if ra != rb:
-                parent[rb] = ra
+    serps = [{"keyword": q, "urls": urls} for q, urls in con.execute(f"""
+        SELECT o.query, list(o.url ORDER BY o.position)
+        FROM serp_organic o JOIN queries q USING (query)
+        WHERE q.status = 'active' AND o.position <= {TOP_N} GROUP BY 1 ORDER BY 1""").fetchall()]
+    if len(serps) < 2:
+        sys.exit("fewer than two active queries have a SERP — fetch SERPs first")
+    job = gateway("cluster_serps", {"serps": serps, "common_urls": args.common_urls, "max_organic_urls": TOP_N})
+    job_id = job.get("job_id")
+    if not job_id:
+        sys.exit(f"cluster_serps did not return a job: {job}")
+    rows, offset = [], 0
+    while True:
+        state = gateway("get_job", {"app": "keyword-research", "job_id": job_id,
+                                    "wait_seconds": 50, "offset": offset, "limit": 500})
+        if state.get("status") == "running":
+            continue
+        if state.get("status") != "done":
+            sys.exit(f"clustering job {job_id} ended as {state.get('status')}: {state}")
+        rows += state["rows"]
+        offset += state["returned"]
+        if offset >= state["total"] or not state["returned"]:
+            break
 
     groups = defaultdict(list)
-    for q in urls_by_q:
-        groups[find(q)].append(q)
+    for r in rows:
+        groups[r["cluster"]].append(r["keyword"])
     volume = dict(con.execute("SELECT query, volume FROM queries").fetchall())
     out = []
     for members in groups.values():
-        # named after its highest-volume member; shortest phrasing breaks ties
+        # membership is the app's; the display name is the highest-volume member
         label = min(members, key=lambda q: (-(volume.get(q) or 0), len(q), q))
         out += [(q, label, len(members)) for q in members]
     con.execute("DELETE FROM clusters")
     con.executemany("INSERT INTO clusters VALUES (?, ?, ?)", out)
     con.execute("INSERT OR REPLACE INTO meta VALUES ('common_urls', ?)", [str(args.common_urls)])
+    refresh_low_competition(con)
     multi = sum(1 for g in groups.values() if len(g) > 1)
     print(f"{len(out)} queries -> {len(groups)} clusters ({multi} with more than one query, "
           f"{len(groups) - multi} singletons) at {args.common_urls} shared URLs")
@@ -609,8 +622,37 @@ def cmd_cluster(p: Project, args) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Low competition: young domains on page 1
+# Low competition
 # ---------------------------------------------------------------------------
+
+def refresh_low_competition(con) -> tuple[int, int, int, int]:
+    """Rebuild the stored flags from domain ages, SERPs and clusters.
+    -> (SERPs, low-competition SERPs, clusters, low-competition clusters)"""
+    max_age = float((con.execute("SELECT value FROM meta WHERE key = 'max_age_years'").fetchone()
+                     or [MAX_AGE_YEARS])[0])
+    con.execute("DELETE FROM low_competition")
+    con.execute(f"""
+        INSERT INTO low_competition
+        SELECT s.query,
+               coalesce(bool_or(d.age_years < {max_age}), false),
+               coalesce(bool_or(d.age_years < {max_age} AND d.vetted), false),
+               string_agg(DISTINCT d.domain || ' (' || d.age_years || 'y)', ', ')
+                   FILTER (d.age_years < {max_age})
+        FROM serps s JOIN queries q ON q.query = s.query AND q.status = 'active'
+        LEFT JOIN serp_organic o ON o.query = s.query AND o.position <= {TOP_N}
+        LEFT JOIN domains d ON d.domain = o.site
+        GROUP BY 1""")
+    con.execute("DELETE FROM cluster_competition")
+    con.execute("""
+        INSERT INTO cluster_competition
+        SELECT c.cluster, count(*), count(*) FILTER (lc.low_competition), bool_or(lc.low_competition)
+        FROM clusters c JOIN low_competition lc USING (query) GROUP BY 1""")
+    return con.execute("""
+        SELECT (SELECT count(*) FROM low_competition),
+               (SELECT count(*) FROM low_competition WHERE low_competition),
+               (SELECT count(*) FROM cluster_competition),
+               (SELECT count(*) FROM cluster_competition WHERE low_competition)""").fetchone()
+
 
 _SECOND_LEVEL = {"co", "com", "org", "net", "gov", "ac", "edu"}
 
@@ -682,29 +724,28 @@ def cmd_competition(p: Project, args) -> None:
         LEFT JOIN clusters c ON c.query = o.query
         WHERE d.age_years < {args.max_age}
         GROUP BY 1, 2, 3, 4 ORDER BY queries DESC, d.age_years""").fetchall()
-    out = p.review / "young-domains.csv"
+    out = p.review / "low-competition-domains.csv"
     write_csv(out, ["domain", "creation_date", "age_years", "vetted", "queries_ranking",
                     "avg_position", "clusters"], cands)
-    n_q, n_low = con.execute(f"""
-        SELECT count(DISTINCT s.query),
-               count(DISTINCT s.query) FILTER (d.age_years < {args.max_age})
-        FROM serps s JOIN queries q ON q.query = s.query AND q.status = 'active'
-        LEFT JOIN serp_organic o ON o.query = s.query AND o.position <= {TOP_N}
-        LEFT JOIN domains d ON d.domain = o.site""").fetchone()
+    n_q, n_low, n_c, n_c_low = refresh_low_competition(con)
     errors = con.execute("SELECT count(*) FROM domains WHERE whois_status IN ('error', 'no_date')").fetchone()[0]
-    print(f"\n{n_low} of {n_q} SERPs have a domain younger than {args.max_age:g} years on page 1")
-    print(f"{len(cands)} young domains -> {out}")
+    print(f"\n{n_low} of {n_q} SERPs are low competition "
+          f"(a domain under {args.max_age:g} years old ranks on page 1)")
+    print(f"{n_c_low} of {n_c} clusters are low competition")
+    print(f"{len(cands)} domains behind those flags -> {out}")
     if errors:
-        print(f"{errors} domains had no usable WHOIS record (unknown age, not counted as young)")
+        print(f"{errors} domains had no usable WHOIS record (age unknown, so they flag nothing)")
     for d in cands[:12]:
         print(f"  {d[0]}  {d[2]}y  ranks for {d[4]} queries (avg position {d[5]})")
 
 
 def cmd_vet(p: Project, args) -> None:
-    """Mark young domains the user has confirmed are real, ranking sites (not parked or spam)."""
+    """Mark the domains behind a low-competition flag that the user has confirmed are real,
+    ranking sites (not parked or spam)."""
     con = p.connect()
     for d in args.domains:
         con.execute("UPDATE domains SET vetted = ? WHERE domain = ?", [not args.undo, d.lower()])
+    refresh_low_competition(con)
     print(f"{len(args.domains)} domains {'un' if args.undo else ''}vetted")
 
 
@@ -740,7 +781,8 @@ def check_taxonomy(t: dict) -> dict:
 
 
 RESERVED = {"query", "status", "cut_reason", "volume", "cpc", "difficulty", "sources", "seeds",
-            "cluster", "cluster_size", "young", "vetted_young", "young_domains", "serp",
+            "cluster", "cluster_size", "low_competition", "low_competition_vetted",
+            "low_competition_domains", "cluster_low_competition", "serp",
             "place", "place_state", "city", "state", "county", "metro", "city_population",
             "metro_population", "geo_match", "location_class"}
 
@@ -1073,7 +1115,7 @@ def main() -> None:
     s = sub.add_parser("cluster")
     s.add_argument("--common-urls", type=int, default=2, help="shared page-1 URLs needed to join (default 2)")
 
-    s = sub.add_parser("competition", help="WHOIS ranking domains, flag young ones")
+    s = sub.add_parser("competition", help="flag low-competition SERPs and clusters")
     s.add_argument("--max-age", type=float, default=MAX_AGE_YEARS)
     s.add_argument("--skip-freq", type=int, default=SKIP_FREQ)
     s.add_argument("--limit", type=int)

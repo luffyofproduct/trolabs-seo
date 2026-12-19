@@ -60,8 +60,8 @@ Discovery always returns queries that do not belong. Cut them before anything is
 
 1. `qe.py estimate` gives the number of SERPs to fetch and the SerpAPI balance. One search per query. Tell the user the number and get a yes. If it is more than they want to spend, offer `--partial` (highest volume first) or more cutting.
 2. `qe.py serps --max <the approved number>`. It refuses to run without it. Full payloads are saved before parsing and never fetched twice. Use `--location`, `--gl`, `--hl` when the project is not US English. `--import-dir` parses payloads the user already has.
-3. `qe.py cluster`. Queries sharing two page-1 URLs join a cluster, named after its highest-volume query. If unrelated queries are chaining together through generalist pages, re-run with `--common-urls 3`.
-4. `qe.py competition`. Always run it. It looks up the registration date of every domain on page 1 and flags each SERP that has a domain under three years old ranking: a young site made it to page 1, so the SERP is winnable. Majors, institutions and domains that rank everywhere are skipped. It writes `review/young-domains.csv`; when the user confirms which of those are real sites, `qe.py vet <domain>…` marks them.
+3. `qe.py cluster`. It sends each query's page-1 URLs to the keyword-research app through the gateway (`cluster_serps`, free) and stores the clusters; the clustering method lives in that app only. Queries sharing two page-1 URLs join a cluster, shown under its highest-volume query. If unrelated queries are chaining together through generalist pages, re-run with `--common-urls 3`.
+4. `qe.py competition`. Always run it, on every project. It marks each SERP **low competition** when a domain registered less than three years ago ranks on page 1 (a new site got there, so the SERP can be won), and each cluster low competition when any of its SERPs is. Majors, institutions and domains that rank everywhere are skipped. The domains behind the flags are in `review/low-competition-domains.csv`; when the user confirms which are real sites, `qe.py vet <domain>…` marks them.
 
 ### 5. Taxonomy, with the user
 
@@ -100,7 +100,7 @@ Then `qe.py geo` maps every named place to its city, county, metro area and popu
 uv run <skill-dir>/scripts/server.py        # http://127.0.0.1:8095
 ```
 
-Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; rule-based filters; live distributions; CSV export. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
+Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
 
 ## Output
 
@@ -113,4 +113,4 @@ Tell the user, briefly: how many queries were found per source, how many were cu
 - Don't fetch SERPs for an uncleaned list.
 - Don't invent volumes, labels or places. A query with no volume has none; say which source would supply it.
 - Don't put project knowledge anywhere but `taxonomy.json`.
-- Don't call a SERP low competition on any basis but the young-domain flag, and say that is what the flag means.
+- Don't call a SERP or cluster low competition on any basis but the `competition` step's flag, and say what the flag means when you report it.
