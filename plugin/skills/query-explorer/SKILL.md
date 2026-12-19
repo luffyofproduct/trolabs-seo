@@ -1,0 +1,116 @@
+---
+name: query-explorer
+description: Build an explorable dataset of search queries for any project. Discovers queries from seeds across every connected source, cleans them with the user, fetches each query's SERP, clusters queries that share ranking pages, flags low-competition SERPs, labels every query against a taxonomy the user approves, maps named places to cities and metros, and opens a local explorer app over the result. Use when the user wants keyword or query research for a project, a query dataset to slice, to know which SERPs in a space are low competition, or asks to set up, run or open Query Explorer.
+---
+
+# Query Explorer
+
+## Goal
+
+One local dataset per project, and an app to slice it: every query worth knowing about, where it was found, which queries belong on the same page, which SERPs are winnable, and the labels this project cares about.
+
+The pipeline is the same for every project. The only project-specific file is `taxonomy.json`, written with the user in phase 5. The skill carries no knowledge of any niche.
+
+## Tools
+
+Everything local runs through one script in this skill's folder. Run it from the project root:
+
+```sh
+uv run <skill-dir>/scripts/qe.py <command>          # project folder defaults to ./query-explorer
+```
+
+`qe.py --help` lists the commands. Data lands in `query-explorer/`: `seeds.txt`, `taxonomy.json`, `data/queries.duckdb`, raw SERP payloads in `data/serps/raw/`, and CSVs for the user in `review/`. Run `qe.py status` at any point to see where a project stands, and first when resuming one.
+
+Discovery sources, all optional except that at least one must work:
+
+| Source | How | Cost |
+|---|---|---|
+| Google Suggest | `qe.py discover` (calls the TroLabs gateway itself; needs `TROLABS_SEO_TOKEN`) | Free |
+| Keywords Everywhere MCP | `get_related_keywords`, `get_pasf_keywords` for ideas; `get_keyword_data` for volume and CPC | Credits; check `get_credit_balance` and say the cost first |
+| Ahrefs MCP | Matching terms / related terms for the seeds, with volume and difficulty | Ahrefs units |
+| A file the user has | Ahrefs or other exports, a pasted list | Free |
+
+Use every source that is connected. Say which ones are not, and carry on without them.
+
+## Steps
+
+### 1. Seeds
+
+`qe.py init`, then put the seeds in `query-explorer/seeds.txt`, one per line. Take them from the user's message or a file they point to. Ask if there are none.
+
+### 2. Discover
+
+- `qe.py discover` for the free expansion. It is slow (about a minute per seed); for a long seed list use `--limit` and run it again later, it skips seeds already expanded.
+- For each MCP source, call its tools, write what comes back to a file, and ingest it with the source named:
+  `qe.py add found.jsonl --source keywords_everywhere` (or `ahrefs`).
+  One JSON object per line: `{"query": …, "volume": …, "cpc": …, "difficulty": …, "seed": …}`. Only `query` is required. `.csv`, `.txt` and Ahrefs' own exports are read as they are.
+- Every query keeps the source and seed it came from; a query found by several sources lists them all. Never ingest without `--source`.
+- Volume for queries that have none: `get_keyword_data` in batches, then `qe.py add` the result. Tell the user the credit cost first.
+
+### 3. Clean, with the user
+
+Discovery always returns queries that do not belong. Cut them before anything is spent on them, and let the user check the cuts.
+
+1. `qe.py review` writes the active list. Read all of it.
+2. Propose cuts: `qe.py cut --pattern '<regex>' --reason '<why>'` for families, `qe.py cut file.csv` (columns `query,reason`) for individual ones. Keep reasons few and plain: they are how the user reviews. Cut what is off-topic, another market, a different product, navigational or junk. Do not cut on low or missing volume.
+3. `qe.py cuts` prints each reason with counts and examples and writes `review/proposed-cuts.csv`. Show the user that summary and the file path. They keep a query by writing anything in its `keep` column, or by telling you.
+4. Only after the user has answered: `qe.py cuts apply`. `qe.py keep` restores anything later.
+
+### 4. SERPs, clusters, competition
+
+1. `qe.py estimate` gives the number of SERPs to fetch and the SerpAPI balance. One search per query. Tell the user the number and get a yes. If it is more than they want to spend, offer `--partial` (highest volume first) or more cutting.
+2. `qe.py serps --max <the approved number>`. It refuses to run without it. Full payloads are saved before parsing and never fetched twice. Use `--location`, `--gl`, `--hl` when the project is not US English. `--import-dir` parses payloads the user already has.
+3. `qe.py cluster`. Queries sharing two page-1 URLs join a cluster, named after its highest-volume query. If unrelated queries are chaining together through generalist pages, re-run with `--common-urls 3`.
+4. `qe.py competition`. Always run it. It looks up the registration date of every domain on page 1 and flags each SERP that has a domain under three years old ranking: a young site made it to page 1, so the SERP is winnable. Majors, institutions and domains that rank everywhere are skipped. It writes `review/young-domains.csv`; when the user confirms which of those are real sites, `qe.py vet <domain>…` marks them.
+
+### 5. Taxonomy, with the user
+
+1. `qe.py taxonomy sample` prints queries from across the clusters with their top results. Read it, and ask the user what the project is and what they need to decide with this data.
+2. Propose the labels: three to six fields, each with a short description and its allowed values, each value defined. Good fields separate queries the user would treat differently (who is searching, what they want, whether it fits the project, what page would answer it). Say what each field is for.
+3. The user edits. When they agree, write `query-explorer/taxonomy.json`:
+
+```json
+{
+  "title": "Query Explorer — <project>",
+  "context": "<two sentences: what the project is and who it wants>",
+  "fields": [
+    {"key": "intent", "label": "Intent", "description": "…",
+     "values": [{"value": "hire", "description": "…"}, {"value": "research", "description": "…"}]}
+  ],
+  "views": [["intent", "state"]]
+}
+```
+
+`"type": "text"` makes a field free text. `views` adds cross-tab views to the app. Then `qe.py taxonomy check`.
+
+The place a query names is extracted on every project without being in the taxonomy.
+
+### 6. Label
+
+`qe.py label plan` reports how many queries need labels and recommends a runner. Follow it unless the user says otherwise:
+
+- **In session** (small and medium jobs): `qe.py label export`, then one subagent per batch file in `labels/todo/`, several at a time. Give each only this: read `labels/PROMPT.md`, label every line of its batch file, write the result to `labels/done/<same name>`. Then `qe.py label import`. It rejects values outside the taxonomy and says what is missing; export and run again until nothing is.
+- **Batch API** (large jobs, when Anthropic API credentials are set up): `uv run <skill-dir>/scripts/label_batch.py submit`, then `status` and `ingest`. Half price, unattended, no session context. Try `--limit 200` first and have the user look at the result. Tell them the model it will run on (`--model` changes it) before submitting.
+
+Then `qe.py geo` maps every named place to its city, county, metro area and populations from the bundled reference table. Matches are deterministic; `geo_match` says how each was made, and `largest_same_name` / `largest_same_county` are guesses between same-named places.
+
+### 7. Explore
+
+```sh
+uv run <skill-dir>/scripts/server.py        # http://127.0.0.1:8095
+```
+
+Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; rule-based filters; live distributions; CSV export. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
+
+## Output
+
+Tell the user, briefly: how many queries were found per source, how many were cut and why, how many SERPs were fetched and what it cost, how many clusters, how many SERPs and clusters are low competition, what the labels show, and the app URL. Name the three to five clusters that look most worth acting on and say why.
+
+## Don't
+
+- Don't spend credits (SerpAPI, Keywords Everywhere, Ahrefs, the Batch API) without stating the amount and getting a yes for that amount.
+- Don't apply cuts the user has not seen.
+- Don't fetch SERPs for an uncleaned list.
+- Don't invent volumes, labels or places. A query with no volume has none; say which source would supply it.
+- Don't put project knowledge anywhere but `taxonomy.json`.
+- Don't call a SERP low competition on any basis but the young-domain flag, and say that is what the flag means.

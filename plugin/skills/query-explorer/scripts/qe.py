@@ -1,0 +1,1102 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["duckdb", "python-whois", "certifi"]
+# ///
+"""Query Explorer pipeline — the local toolchain behind the query-explorer skill.
+
+    uv run qe.py <command> [--dir query-explorer]
+
+Everything lands in one project folder (default ./query-explorer):
+
+    seeds.txt                 one seed per line
+    taxonomy.json             the project's label definitions (the only project-specific file)
+    data/queries.duckdb       queries, sources, SERPs, clusters, domain ages, labels
+    data/serps/raw/*.json.gz  raw SerpAPI payloads — parsed from disk, never fetched twice
+    review/                   CSVs for the user to QA (proposed cuts, young domains)
+    labels/                   batches for the labeling pass
+
+Commands, in pipeline order:
+
+    init                      create the folder
+    discover                  free Google Suggest expansion of the seeds (via the gateway)
+    add FILE --source NAME    ingest queries found by any other source (Ahrefs, Keywords Everywhere, …)
+    review                    write the active list for a relevance read
+    cut / cuts / keep         propose cuts, let the user QA them, apply
+    estimate                  SERPs still to fetch = credits needed
+    serps                     fetch (or import) one SERP per active query, full payload kept
+    cluster                   group queries that share ranking URLs
+    competition / vet         WHOIS the ranking domains; flag SERPs with a young domain on page 1
+    taxonomy                  sample for proposing labels / validate taxonomy.json
+    label                     plan, export batches, import results
+    geo                       map the place each query names to city / county / metro / population
+    status                    where the project stands
+
+No command knows anything about a niche. Project knowledge lives in taxonomy.json.
+"""
+
+import argparse
+import csv
+import gzip
+import hashlib
+import json
+import os
+import re
+import shutil
+import socket
+import ssl
+import sys
+import time
+import urllib.parse
+import urllib.request
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime
+from pathlib import Path
+
+import certifi
+import duckdb
+
+SSL_CTX = ssl.create_default_context(cafile=certifi.where())
+
+# ---- "low competition", as defined in the original young-domains script ----
+MAX_AGE_YEARS = 3.0      # a domain registered more recently than this is young
+TOP_N = 10               # … and it has to rank on page 1
+SKIP_FREQ = 15           # a domain ranking for this many queries is a national player: never young
+WHOIS_DELAY_S = 0.25
+# Never young; not worth a WHOIS call or the rate-limit risk.
+SKIP_DOMAINS = {
+    "google.com", "youtube.com", "facebook.com", "instagram.com", "tiktok.com", "x.com",
+    "twitter.com", "linkedin.com", "pinterest.com", "reddit.com", "quora.com", "wikipedia.org",
+    "amazon.com", "ebay.com", "walmart.com", "yelp.com", "bbb.org", "mapquest.com",
+    "nextdoor.com", "craigslist.org", "forbes.com", "usnews.com", "nytimes.com", "medium.com",
+    "apple.com", "microsoft.com", "github.com", "indeed.com", "glassdoor.com", "trustpilot.com",
+    "angi.com", "thumbtack.com", "homeadvisor.com", "houzz.com", "consumeraffairs.com",
+}
+INSTITUTION_TLDS = (".gov", ".edu", ".mil")
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS queries (
+    query VARCHAR PRIMARY KEY,
+    status VARCHAR DEFAULT 'active',        -- active | proposed_cut | cut
+    cut_reason VARCHAR,
+    volume INTEGER, cpc DOUBLE, difficulty INTEGER, metrics_source VARCHAR,
+    added_at TIMESTAMP DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS query_sources (   -- one row per (query, where it was found, from which seed)
+    query VARCHAR, source VARCHAR, seed VARCHAR DEFAULT '', added_at TIMESTAMP DEFAULT now(),
+    PRIMARY KEY (query, source, seed)
+);
+CREATE TABLE IF NOT EXISTS serps (
+    query VARCHAR PRIMARY KEY, fetched_at TIMESTAMP, location VARCHAR, gl VARCHAR, hl VARCHAR,
+    device VARCHAR, n_organic INTEGER, has_ai_overview BOOLEAN, has_local_pack BOOLEAN,
+    paa_count INTEGER, ads_count INTEGER, features VARCHAR, raw_file VARCHAR
+);
+CREATE TABLE IF NOT EXISTS serp_organic (
+    query VARCHAR, position INTEGER, url VARCHAR, domain VARCHAR,
+    site VARCHAR,                            -- registrable domain (blog.example.com -> example.com)
+    title VARCHAR, snippet VARCHAR
+);
+CREATE TABLE IF NOT EXISTS clusters (query VARCHAR PRIMARY KEY, cluster VARCHAR, cluster_size INTEGER);
+CREATE TABLE IF NOT EXISTS domains (
+    domain VARCHAR PRIMARY KEY, creation_date DATE, age_years DOUBLE,
+    whois_status VARCHAR,                    -- ok | no_date | error | skipped
+    vetted BOOLEAN DEFAULT false, checked_at TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS labels (query VARCHAR, field VARCHAR, value VARCHAR, PRIMARY KEY (query, field));
+CREATE TABLE IF NOT EXISTS geo (
+    query VARCHAR PRIMARY KEY, place_raw VARCHAR, city VARCHAR, state VARCHAR, county VARCHAR,
+    metro VARCHAR, metro_type VARCHAR, city_population BIGINT, metro_population BIGINT,
+    geo_match VARCHAR,       -- name_state | unique_name | county | state | largest_same_name | largest_same_county
+    location_class VARCHAR   -- national | us_matched | us_region | foreign | unresolved
+);
+CREATE TABLE IF NOT EXISTS meta (key VARCHAR PRIMARY KEY, value VARCHAR);
+"""
+
+
+class Project:
+    def __init__(self, root: str):
+        self.root = Path(root).resolve()
+        self.db_path = self.root / "data" / "queries.duckdb"
+        self.raw = self.root / "data" / "serps" / "raw"
+        self.review = self.root / "review"
+        self.labels = self.root / "labels"
+        self.taxonomy_path = self.root / "taxonomy.json"
+
+    def connect(self) -> duckdb.DuckDBPyConnection:
+        if not self.db_path.parent.exists():
+            sys.exit(f"{self.root} is not a Query Explorer project — run: qe.py init")
+        con = duckdb.connect(str(self.db_path))
+        con.execute(SCHEMA)
+        return con
+
+    def taxonomy(self) -> dict:
+        if not self.taxonomy_path.exists():
+            sys.exit(f"{self.taxonomy_path.name} not found — write it first (see: qe.py taxonomy sample)")
+        return check_taxonomy(json.loads(self.taxonomy_path.read_text()))
+
+
+def norm(q: str) -> str:
+    return re.sub(r"\s+", " ", str(q).strip().lower())
+
+
+def write_csv(path: Path, header: list, rows: list) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", newline="") as fh:
+        w = csv.writer(fh)
+        w.writerow(header)
+        w.writerows(rows)
+
+
+# ---------------------------------------------------------------------------
+# init / status
+# ---------------------------------------------------------------------------
+
+def cmd_init(p: Project, args) -> None:
+    for d in (p.db_path.parent, p.raw, p.review, p.labels):
+        d.mkdir(parents=True, exist_ok=True)
+    seeds = p.root / "seeds.txt"
+    if not seeds.exists():
+        seeds.write_text("")
+    p.connect().close()
+    print(f"Query Explorer project ready at {p.root}\n  put seed queries in {seeds.name}, one per line")
+
+
+def cmd_status(p: Project, args) -> None:
+    con = p.connect()
+    one = lambda sql: con.execute(sql).fetchone()[0]   # noqa: E731
+    print("queries by status: ", dict(con.execute("SELECT status, count(*) FROM queries GROUP BY 1").fetchall()))
+    print("active by source:  ", dict(con.execute(
+        "SELECT source, count(DISTINCT query) FROM query_sources JOIN queries USING (query) "
+        "WHERE status = 'active' GROUP BY 1 ORDER BY 2 DESC").fetchall()))
+    active = one("SELECT count(*) FROM queries WHERE status = 'active'")
+    with_serp = one("SELECT count(*) FROM queries JOIN serps USING (query) WHERE status = 'active'")
+    print(f"SERPs:              {with_serp} of {active} active queries")
+    print(f"clusters:           {one('SELECT count(DISTINCT cluster) FROM clusters')}")
+    print(f"domains checked:    {one('SELECT count(*) FROM domains')} "
+          f"({one(f'SELECT count(*) FROM domains WHERE age_years < {MAX_AGE_YEARS}')} young)")
+    labeled = one("SELECT count(DISTINCT query) FROM labels JOIN queries USING (query) WHERE status = 'active'")
+    print(f"labeled:            {labeled} of {active} active queries")
+
+
+# ---------------------------------------------------------------------------
+# Discovery: ingest
+# ---------------------------------------------------------------------------
+
+KEYS = {
+    "query": ("query", "keyword", "term", "phrase", "q"),
+    "volume": ("volume", "vol", "search_volume", "searchvolume", "sv", "avg_monthly_searches"),
+    "cpc": ("cpc",),
+    "difficulty": ("difficulty", "kd", "keyword_difficulty"),
+    "seed": ("seed", "source_topic", "parent", "topic"),
+}
+
+
+def pick(row: dict, field: str):
+    low = {str(k).strip().lower().replace(" ", "_"): v for k, v in row.items()}
+    for k in KEYS[field]:
+        if k in low and low[k] not in (None, ""):
+            v = low[k]
+            if isinstance(v, dict):                 # e.g. {"currency": "$", "value": "1.20"}
+                v = v.get("value")
+            return v
+    return None
+
+
+def to_num(v, cast=float):
+    if v in (None, ""):
+        return None
+    try:
+        return cast(float(str(v).replace(",", "").replace("$", "")))
+    except ValueError:
+        return None
+
+
+def read_rows(path: Path) -> list[dict]:
+    """Read queries from .txt, .csv/.tsv (incl. Ahrefs' UTF-16 exports), .json or .jsonl."""
+    raw = path.read_bytes()
+    enc = "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    text = raw.decode(enc)
+    suffix = path.suffix.lower()
+    if suffix == ".json":
+        data = json.loads(text)
+        if isinstance(data, dict):                  # {"data": [...]} / {"rows": [...]}
+            data = next((v for v in data.values() if isinstance(v, list)), [])
+        return [r if isinstance(r, dict) else {"query": r} for r in data]
+    if suffix == ".jsonl":
+        out = []
+        for line in text.splitlines():
+            if line.strip():
+                r = json.loads(line)
+                out.append(r if isinstance(r, dict) else {"query": r})
+        return out
+    if suffix in (".csv", ".tsv"):
+        first = text.split("\n", 1)[0]
+        delim = "\t" if first.count("\t") > first.count(",") else ","
+        return list(csv.DictReader(text.splitlines(), delimiter=delim))
+    return [{"query": line} for line in text.splitlines() if line.strip() and not line.startswith("#")]
+
+
+def ingest(con, rows: list[dict], source: str, seed_default: str = "") -> tuple[int, int]:
+    """Merge rows into queries + query_sources. A query already cut stays cut."""
+    before = con.execute("SELECT count(*) FROM queries").fetchone()[0]
+    seen = 0
+    for r in rows:
+        q = pick(r, "query")
+        if not q or not norm(q):
+            continue
+        q = norm(q)
+        seen += 1
+        vol, cpc, kd = to_num(pick(r, "volume"), int), to_num(pick(r, "cpc")), to_num(pick(r, "difficulty"), int)
+        seed = norm(pick(r, "seed") or seed_default)
+        con.execute("INSERT INTO queries (query) VALUES (?) ON CONFLICT DO NOTHING", [q])
+        con.execute("INSERT INTO query_sources (query, source, seed) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+                    [q, source, seed])
+        if vol is not None or cpc is not None or kd is not None:
+            con.execute("""
+                UPDATE queries SET volume = coalesce(volume, ?), cpc = coalesce(cpc, ?),
+                       difficulty = coalesce(difficulty, ?), metrics_source = coalesce(metrics_source, ?)
+                WHERE query = ?""", [vol, cpc, kd, source, q])
+    return seen, con.execute("SELECT count(*) FROM queries").fetchone()[0] - before
+
+
+def cmd_add(p: Project, args) -> None:
+    con = p.connect()
+    for f in args.files:
+        seen, new = ingest(con, read_rows(Path(f)), args.source, args.seed or "")
+        print(f"{Path(f).name}: {seen} queries from '{args.source}', {new} new")
+
+
+# ---- free discovery through the TroLabs gateway (keyword-research app) ------
+
+def gateway(tool: str, arguments: dict) -> dict:
+    url = os.environ.get("TROLABS_SEO_URL", "http://localhost:8787").rstrip("/") + "/mcp"
+    token = os.environ.get("TROLABS_SEO_TOKEN")
+    if not token:
+        sys.exit("TROLABS_SEO_TOKEN is not set — the free discovery source needs the TroLabs gateway.")
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                       "params": {"name": tool, "arguments": arguments}}).encode()
+    req = urllib.request.Request(url, data=body, headers={
+        "Authorization": f"Bearer {token}", "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream"})
+    ctx = SSL_CTX if url.startswith("https") else None
+    with urllib.request.urlopen(req, timeout=120, context=ctx) as resp:
+        text = resp.read().decode()
+    if not text.lstrip().startswith("{"):                 # SSE framing: the reply is the last data line
+        data = [line[5:].strip() for line in text.splitlines() if line.startswith("data:")]
+        text = next((d for d in reversed(data) if d.startswith("{")), "")
+    try:
+        msg = json.loads(text)
+        payload = msg["result"]["content"][0]["text"]
+    except (json.JSONDecodeError, KeyError, IndexError):
+        sys.exit(f"unexpected reply from the gateway for {tool}: {text[:200]!r}")
+    try:
+        out = json.loads(payload)
+    except json.JSONDecodeError:
+        sys.exit(f"gateway error from {tool}: {payload[:300]}")
+    if msg["result"].get("isError"):
+        sys.exit(f"gateway error from {tool}: {out.get('error', out)}")
+    return out
+
+
+def cmd_discover(p: Project, args) -> None:
+    seeds_file = Path(args.seeds) if args.seeds else p.root / "seeds.txt"
+    seeds = [norm(s) for s in seeds_file.read_text().splitlines() if s.strip() and not s.startswith("#")]
+    if not seeds:
+        sys.exit(f"no seeds in {seeds_file}")
+    con = p.connect()
+    ingest(con, [{"query": s, "seed": s} for s in seeds], "seed")
+    done = {r[0] for r in con.execute("SELECT DISTINCT seed FROM query_sources WHERE source = 'google_suggest'").fetchall()}
+    todo = [s for s in seeds if s not in done][: args.limit or None]
+    print(f"{len(seeds)} seeds, {len(seeds) - len(todo)} already expanded or deferred, expanding {len(todo)}")
+    for i in range(0, len(todo), 5):                       # a few topics per job keeps jobs short
+        chunk = todo[i:i + 5]
+        job = gateway("discover_keywords", {"topics": chunk, "gl": args.gl, "hl": args.hl, "mode": args.mode})
+        job_id = job.get("job_id")
+        if not job_id:
+            sys.exit(f"discover_keywords did not return a job: {job}")
+        rows, offset = [], 0
+        while True:
+            state = gateway("get_job", {"app": "keyword-research", "job_id": job_id,
+                                        "wait_seconds": 50, "offset": offset, "limit": 500})
+            if state.get("status") == "running":
+                continue
+            if state.get("status") != "done":
+                sys.exit(f"discovery job {job_id} ended as {state.get('status')}: {state}")
+            rows += state["rows"]
+            offset += state["returned"]
+            if offset >= state["total"] or not state["returned"]:
+                break
+        seen, new = ingest(con, rows, "google_suggest")
+        # mark seeds that returned nothing as expanded too, so a re-run skips them
+        for s in chunk:
+            con.execute("INSERT INTO query_sources VALUES (?, 'google_suggest', ?, now()) ON CONFLICT DO NOTHING", [s, s])
+        print(f"  {', '.join(chunk)}: {seen} suggestions, {new} new")
+
+
+# ---------------------------------------------------------------------------
+# Cleaning: review -> propose cuts -> user QA -> apply
+# ---------------------------------------------------------------------------
+
+SOURCES_SQL = """
+    SELECT query, string_agg(DISTINCT source, '+' ORDER BY source) AS sources,
+           string_agg(DISTINCT nullif(seed, ''), ' | ' ORDER BY nullif(seed, '')) AS seeds
+    FROM query_sources GROUP BY 1
+"""
+
+
+def cmd_review(p: Project, args) -> None:
+    con = p.connect()
+    rows = con.execute(f"""
+        SELECT q.query, q.volume, s.sources, s.seeds
+        FROM queries q LEFT JOIN ({SOURCES_SQL}) s USING (query)
+        WHERE q.status = 'active' ORDER BY q.query""").fetchall()
+    out = p.review / "active-queries.csv"
+    write_csv(out, ["query", "volume", "sources", "seeds"], rows)
+    print(f"{len(rows)} active queries -> {out}")
+
+
+def cmd_cut(p: Project, args) -> None:
+    """Propose cuts. Nothing is removed until `cuts apply`."""
+    con = p.connect()
+    n = 0
+    if args.pattern:
+        if not args.reason:
+            sys.exit("--pattern needs --reason")
+        n = con.execute("""UPDATE queries SET status = 'proposed_cut', cut_reason = ?
+                           WHERE status = 'active' AND regexp_matches(query, ?) RETURNING query""",
+                        [args.reason, args.pattern]).fetchall().__len__()
+    for f in args.files:
+        for r in read_rows(Path(f)):
+            q, reason = pick(r, "query"), (r.get("reason") or args.reason or "irrelevant")
+            if q:
+                n += len(con.execute("""UPDATE queries SET status = 'proposed_cut', cut_reason = ?
+                                        WHERE status = 'active' AND query = ? RETURNING query""",
+                                     [reason, norm(q)]).fetchall())
+    print(f"{n} queries proposed for cutting")
+
+
+def cmd_cuts(p: Project, args) -> None:
+    con = p.connect()
+    qa = p.review / "proposed-cuts.csv"
+    if args.action == "apply":
+        kept = 0
+        if qa.exists():
+            for r in csv.DictReader(open(qa, newline="")):
+                if (r.get("keep") or "").strip():
+                    kept += len(con.execute("""UPDATE queries SET status = 'active', cut_reason = NULL
+                                               WHERE status = 'proposed_cut' AND query = ? RETURNING query""",
+                                            [norm(r["query"])]).fetchall())
+        cut = len(con.execute("UPDATE queries SET status = 'cut' WHERE status = 'proposed_cut' RETURNING query").fetchall())
+        left = con.execute("SELECT count(*) FROM queries WHERE status = 'active'").fetchone()[0]
+        print(f"{cut} cut, {kept} kept by the user's review, {left} active queries remain")
+        return
+    rows = con.execute(f"""
+        SELECT q.cut_reason, q.query, q.volume, s.sources, '' AS keep
+        FROM queries q LEFT JOIN ({SOURCES_SQL}) s USING (query)
+        WHERE q.status = 'proposed_cut' ORDER BY 1, q.volume DESC NULLS LAST, 2""").fetchall()
+    write_csv(qa, ["reason", "query", "volume", "sources", "keep"], rows)
+    by = defaultdict(list)
+    for r in rows:
+        by[r[0]].append(r)
+    active = con.execute("SELECT count(*) FROM queries WHERE status = 'active'").fetchone()[0]
+    print(f"{len(rows)} proposed cuts, {active} would stay active\n")
+    for reason, rs in sorted(by.items(), key=lambda kv: -len(kv[1])):
+        vol = sum(r[2] or 0 for r in rs)
+        print(f"  {reason}: {len(rs)} queries, {vol:,} searches/mo")
+        print("      e.g. " + " | ".join(r[1] for r in rs[:6]))
+    print(f"\nQA file: {qa}\n  put anything in the 'keep' column to keep a query, then run: cuts apply")
+
+
+def cmd_keep(p: Project, args) -> None:
+    con = p.connect()
+    n = 0
+    if args.pattern:
+        n += len(con.execute("""UPDATE queries SET status = 'active', cut_reason = NULL
+                                WHERE status <> 'active' AND regexp_matches(query, ?) RETURNING query""",
+                             [args.pattern]).fetchall())
+    for q in args.queries:
+        n += len(con.execute("""UPDATE queries SET status = 'active', cut_reason = NULL
+                                WHERE status <> 'active' AND query = ? RETURNING query""", [norm(q)]).fetchall())
+    print(f"{n} queries restored to active")
+
+
+# ---------------------------------------------------------------------------
+# SERPs: estimate -> fetch (full payload to disk first) -> parse
+# ---------------------------------------------------------------------------
+
+def serpapi_key() -> str:
+    key = os.environ.get("SERPAPI_API_KEY")
+    if not key:
+        sys.exit("SERPAPI_API_KEY is not set.")
+    return key
+
+
+def pending_serps(con) -> list[str]:
+    return [r[0] for r in con.execute("""
+        SELECT query FROM queries WHERE status = 'active' AND query NOT IN (SELECT query FROM serps)
+        ORDER BY volume DESC NULLS LAST, query""").fetchall()]
+
+
+def cmd_estimate(p: Project, args) -> None:
+    con = p.connect()
+    todo = pending_serps(con)
+    active = con.execute("SELECT count(*) FROM queries WHERE status = 'active'").fetchone()[0]
+    proposed = con.execute("SELECT count(*) FROM queries WHERE status = 'proposed_cut'").fetchone()[0]
+    print(f"active queries:      {active}")
+    print(f"already have a SERP: {active - len(todo)}")
+    print(f"SERPs to fetch:      {len(todo)}  (= SerpAPI searches, 1 credit each)")
+    if proposed:
+        print(f"note: {proposed} proposed cuts are still unreviewed — run `cuts`, get the user's QA, then `cuts apply`")
+    if os.environ.get("SERPAPI_API_KEY"):
+        try:
+            url = "https://serpapi.com/account.json?api_key=" + urllib.parse.quote(serpapi_key())
+            acct = json.load(urllib.request.urlopen(url, timeout=30, context=SSL_CTX))
+            # whitelist: the account payload also carries the API key
+            print(f"SerpAPI searches left: {acct.get('total_searches_left')} "
+                  f"(plan: {acct.get('plan_searches_left')} of {acct.get('searches_per_month')} this month)")
+        except Exception as e:  # noqa: BLE001
+            print(f"could not read SerpAPI balance: {type(e).__name__}")
+    else:
+        print("SERPAPI_API_KEY is not set — balance unknown")
+
+
+def domain_of(url: str) -> str:
+    return urllib.parse.urlparse(url).netloc.lower().removeprefix("www.")
+
+
+def raw_name(query: str, location: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", query)[:60].strip("-")
+    return f"{slug}-{hashlib.sha1(f'{query}|{location}'.encode()).hexdigest()[:8]}.json.gz"
+
+
+def store_serp(con, query: str, payload: dict, raw_file: str) -> None:
+    sp = payload.get("search_parameters", {})
+    organic = payload.get("organic_results", [])
+    feature_keys = ("ai_overview", "local_results", "related_questions", "ads", "knowledge_graph",
+                    "inline_videos", "top_stories", "discussions_and_forums", "shopping_results",
+                    "answer_box", "inline_images")
+    con.execute("DELETE FROM serp_organic WHERE query = ?", [query])
+    con.executemany("INSERT INTO serp_organic VALUES (?, ?, ?, ?, ?, ?, ?)", [
+        [query, o.get("position"), o["link"], domain_of(o["link"]), registrable(domain_of(o["link"])),
+         o.get("title"), o.get("snippet")]
+        for o in organic if o.get("link")])
+    con.execute("INSERT OR REPLACE INTO serps VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        query, payload.get("search_metadata", {}).get("created_at") and datetime.now(),
+        sp.get("location_used") or sp.get("location_requested"), sp.get("gl"), sp.get("hl"), sp.get("device"),
+        len(organic), "ai_overview" in payload, bool(payload.get("local_results")),
+        len(payload.get("related_questions") or []), len(payload.get("ads") or []),
+        ",".join(k for k in feature_keys if payload.get(k)), raw_file])
+
+
+def cmd_serps(p: Project, args) -> None:
+    con = p.connect()
+    p.raw.mkdir(parents=True, exist_ok=True)
+
+    if args.import_dir:                                  # re-parse payloads fetched elsewhere
+        n = 0
+        for f in sorted(Path(args.import_dir).glob("*.json.gz")):
+            payload = json.load(gzip.open(f))
+            q = norm(payload.get("search_parameters", {}).get("q", ""))
+            if not q:
+                continue
+            if not (p.raw / f.name).exists():
+                shutil.copy(f, p.raw / f.name)
+            ingest(con, [{"query": q}], "serp_import")
+            store_serp(con, q, payload, f.name)
+            n += 1
+        print(f"imported {n} SERP payloads from {args.import_dir}")
+        return
+
+    todo = pending_serps(con)
+    if not todo:
+        print("every active query already has a SERP")
+        return
+    if args.max is None or args.max < len(todo):
+        sys.exit(f"{len(todo)} SERPs to fetch = {len(todo)} SerpAPI credits. This command spends them only "
+                 f"when told the number: re-run with --max {len(todo)} after the user has approved it "
+                 f"(or a smaller --max with --partial to fetch the highest-volume ones first).")
+    if args.partial:
+        todo = todo[: args.max]
+    key = serpapi_key()
+
+    def fetch(q: str):
+        name = raw_name(q, args.location)
+        path = p.raw / name
+        if path.exists():                                # fetched before, parse again from disk
+            return q, json.load(gzip.open(path)), name, None
+        params = {"engine": "google", "q": q, "api_key": key, "gl": args.gl, "hl": args.hl,
+                  "device": args.device, "num": 10}
+        if args.location:
+            params["location"] = args.location
+        try:
+            with urllib.request.urlopen("https://serpapi.com/search.json?" + urllib.parse.urlencode(params),
+                                        timeout=90, context=SSL_CTX) as resp:
+                body = resp.read()
+            with gzip.open(path, "wb") as fh:            # to disk before anything is parsed
+                fh.write(body)
+            return q, json.loads(body), name, None
+        except Exception as e:  # noqa: BLE001
+            return q, None, name, f"{type(e).__name__}: {str(e)[:80]}".replace(key, "***")
+
+    ok = failed = 0
+    with ThreadPoolExecutor(max_workers=6) as pool:      # DB writes stay on this thread
+        for fut in as_completed([pool.submit(fetch, q) for q in todo]):
+            q, payload, name, err = fut.result()
+            if err or payload is None or payload.get("error"):
+                failed += 1
+                print(f"  failed: {q} — {err or payload.get('error')}")
+                continue
+            store_serp(con, q, payload, name)
+            ok += 1
+            if ok % 25 == 0:
+                print(f"  {ok}/{len(todo)} fetched")
+    print(f"{ok} SERPs stored, {failed} failed (re-run to retry the failures)")
+
+
+# ---------------------------------------------------------------------------
+# Clustering — same URL-overlap method as the keyword-research app
+# ---------------------------------------------------------------------------
+
+def cmd_cluster(p: Project, args) -> None:
+    con = p.connect()
+    rows = con.execute(f"""
+        SELECT o.query, o.url FROM serp_organic o JOIN queries q USING (query)
+        WHERE q.status = 'active' AND o.position <= {TOP_N}""").fetchall()
+    urls_by_q, qs_by_url = defaultdict(set), defaultdict(set)
+    for q, url in rows:
+        urls_by_q[q].add(url)
+        qs_by_url[url].add(q)
+
+    parent = {q: q for q in urls_by_q}
+
+    def find(k):
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    # only pairs sharing at least one URL can qualify — enumerate via URLs
+    pair_counts = defaultdict(int)
+    for qs in qs_by_url.values():
+        qs = sorted(qs)
+        for i, a in enumerate(qs):
+            for b in qs[i + 1:]:
+                pair_counts[(a, b)] += 1
+    for (a, b), n in pair_counts.items():
+        if n >= args.common_urls:
+            ra, rb = find(a), find(b)
+            if ra != rb:
+                parent[rb] = ra
+
+    groups = defaultdict(list)
+    for q in urls_by_q:
+        groups[find(q)].append(q)
+    volume = dict(con.execute("SELECT query, volume FROM queries").fetchall())
+    out = []
+    for members in groups.values():
+        # named after its highest-volume member; shortest phrasing breaks ties
+        label = min(members, key=lambda q: (-(volume.get(q) or 0), len(q), q))
+        out += [(q, label, len(members)) for q in members]
+    con.execute("DELETE FROM clusters")
+    con.executemany("INSERT INTO clusters VALUES (?, ?, ?)", out)
+    con.execute("INSERT OR REPLACE INTO meta VALUES ('common_urls', ?)", [str(args.common_urls)])
+    multi = sum(1 for g in groups.values() if len(g) > 1)
+    print(f"{len(out)} queries -> {len(groups)} clusters ({multi} with more than one query, "
+          f"{len(groups) - multi} singletons) at {args.common_urls} shared URLs")
+    for cluster, size in con.execute(
+            "SELECT cluster, cluster_size FROM clusters GROUP BY 1, 2 ORDER BY 2 DESC, 1 LIMIT 15").fetchall():
+        print(f"  [{size}] {cluster}")
+
+
+# ---------------------------------------------------------------------------
+# Low competition: young domains on page 1
+# ---------------------------------------------------------------------------
+
+_SECOND_LEVEL = {"co", "com", "org", "net", "gov", "ac", "edu"}
+
+
+def registrable(domain: str) -> str:
+    """blog.example.com -> example.com; example.co.uk stays whole. WHOIS wants this form."""
+    parts = domain.split(".")
+    if len(parts) <= 2:
+        return domain
+    n = 3 if (len(parts[-1]) == 2 and parts[-2] in _SECOND_LEVEL) else 2
+    return ".".join(parts[-n:])
+
+
+def cmd_competition(p: Project, args) -> None:
+    import whois                                           # python-whois
+    socket.setdefaulttimeout(5)                            # slow registrars otherwise stall ~10s each
+
+    con = p.connect()
+    known = {r[0] for r in con.execute("SELECT domain FROM domains").fetchall()}
+    ranked = con.execute(f"""
+        SELECT o.site AS d, count(DISTINCT o.query) AS n
+        FROM serp_organic o JOIN queries q USING (query)
+        WHERE q.status = 'active' AND o.position <= {TOP_N} AND o.domain <> ''
+        GROUP BY 1""").fetchall()
+    todo, skipped = [], 0
+    for d, n in ranked:
+        if d in known:
+            continue
+        if d in SKIP_DOMAINS or d.endswith(INSTITUTION_TLDS) or n >= args.skip_freq:
+            con.execute("INSERT OR REPLACE INTO domains VALUES (?, NULL, NULL, 'skipped', false, now())", [d])
+            skipped += 1
+        else:
+            todo.append(d)
+    todo = sorted(todo)[: args.limit or None]
+    print(f"{len(ranked)} domains on page 1 · {len(known)} already checked · {skipped} skipped as "
+          f"majors/institutions/high-frequency · WHOIS for {len(todo)}")
+
+    def lookup(dom: str):
+        time.sleep(WHOIS_DELAY_S)
+        try:
+            created = whois.whois(dom).creation_date
+            if isinstance(created, list):
+                created = min(c for c in created if c)
+            if created and created.tzinfo:                 # some registrars return tz-aware datetimes
+                created = created.replace(tzinfo=None)
+            return dom, created, "ok" if created else "no_date"
+        except Exception:  # noqa: BLE001 — unparseable or missing WHOIS
+            return dom, None, "error"
+
+    done = 0
+    with ThreadPoolExecutor(max_workers=8) as pool:        # distinct registrars, so parallel is polite
+        for fut in as_completed([pool.submit(lookup, d) for d in todo]):
+            dom, created, status = fut.result()
+            age = round((datetime.now() - created).days / 365.25, 2) if created else None
+            con.execute("INSERT OR REPLACE INTO domains VALUES (?, ?, ?, ?, false, now())",
+                        [dom, created, age, status])
+            done += 1
+            if done % 25 == 0 or done == len(todo):
+                print(f"  {done}/{len(todo)} looked up")
+
+    con.execute("INSERT OR REPLACE INTO meta VALUES ('max_age_years', ?)", [str(args.max_age)])
+    cands = con.execute(f"""
+        SELECT d.domain, d.creation_date, d.age_years, d.vetted,
+               count(DISTINCT o.query) AS queries, round(avg(o.position), 1) AS avg_position,
+               string_agg(DISTINCT c.cluster, ' | ') AS clusters
+        FROM domains d
+        JOIN serp_organic o ON o.site = d.domain AND o.position <= {TOP_N}
+        JOIN queries q ON q.query = o.query AND q.status = 'active'
+        LEFT JOIN clusters c ON c.query = o.query
+        WHERE d.age_years < {args.max_age}
+        GROUP BY 1, 2, 3, 4 ORDER BY queries DESC, d.age_years""").fetchall()
+    out = p.review / "young-domains.csv"
+    write_csv(out, ["domain", "creation_date", "age_years", "vetted", "queries_ranking",
+                    "avg_position", "clusters"], cands)
+    n_q, n_low = con.execute(f"""
+        SELECT count(DISTINCT s.query),
+               count(DISTINCT s.query) FILTER (d.age_years < {args.max_age})
+        FROM serps s JOIN queries q ON q.query = s.query AND q.status = 'active'
+        LEFT JOIN serp_organic o ON o.query = s.query AND o.position <= {TOP_N}
+        LEFT JOIN domains d ON d.domain = o.site""").fetchone()
+    errors = con.execute("SELECT count(*) FROM domains WHERE whois_status IN ('error', 'no_date')").fetchone()[0]
+    print(f"\n{n_low} of {n_q} SERPs have a domain younger than {args.max_age:g} years on page 1")
+    print(f"{len(cands)} young domains -> {out}")
+    if errors:
+        print(f"{errors} domains had no usable WHOIS record (unknown age, not counted as young)")
+    for d in cands[:12]:
+        print(f"  {d[0]}  {d[2]}y  ranks for {d[4]} queries (avg position {d[5]})")
+
+
+def cmd_vet(p: Project, args) -> None:
+    """Mark young domains the user has confirmed are real, ranking sites (not parked or spam)."""
+    con = p.connect()
+    for d in args.domains:
+        con.execute("UPDATE domains SET vetted = ? WHERE domain = ?", [not args.undo, d.lower()])
+    print(f"{len(args.domains)} domains {'un' if args.undo else ''}vetted")
+
+
+# ---------------------------------------------------------------------------
+# Enrichment: taxonomy + labels
+# ---------------------------------------------------------------------------
+
+def check_taxonomy(t: dict) -> dict:
+    errs = []
+    fields = t.get("fields")
+    if not isinstance(fields, list) or not fields:
+        sys.exit("taxonomy.json needs a non-empty \"fields\" list")
+    seen = set()
+    for f in fields:
+        k = f.get("key", "")
+        if not re.fullmatch(r"[a-z][a-z0-9_]*", k):
+            errs.append(f"field key {k!r} must be snake_case")
+        if k in seen or k in RESERVED:
+            errs.append(f"field key {k!r} is duplicated or reserved")
+        seen.add(k)
+        f.setdefault("label", k.replace("_", " ").capitalize())
+        f.setdefault("type", "enum")
+        if f["type"] == "enum":
+            vals = f.get("values") or []
+            if len(vals) < 2:
+                errs.append(f"enum field {k!r} needs at least two values")
+            f["values"] = [v if isinstance(v, dict) else {"value": v} for v in vals]
+        elif f["type"] != "text":
+            errs.append(f"field {k!r}: type must be enum or text")
+    if errs:
+        sys.exit("taxonomy.json:\n  " + "\n  ".join(errs))
+    return t
+
+
+RESERVED = {"query", "status", "cut_reason", "volume", "cpc", "difficulty", "sources", "seeds",
+            "cluster", "cluster_size", "young", "vetted_young", "young_domains", "serp",
+            "place", "place_state", "city", "state", "county", "metro", "city_population",
+            "metro_population", "geo_match", "location_class"}
+
+# Labeled on every project, whatever the taxonomy says: the model only copies out
+# the place as written; `qe.py geo` does all the matching against reference data.
+BUILTIN_FIELDS = [
+    {"key": "place", "label": "Place named", "type": "text",
+     "description": "The city, county, region or state explicitly named in the query, in title case "
+                    "(\"Orange County\", \"Long Island\", \"Fresno\"), or null. \"near me\" and similar "
+                    "phrases are not a location. Never infer a place that is not written in the query. "
+                    "Output the place name only, without the state."},
+    {"key": "place_state", "label": "State named", "type": "text",
+     "description": "The 2-letter US state code, if a state is explicitly named or abbreviated in the "
+                    "query, or the named city is unambiguously a well-known city (\"fresno\" -> CA, "
+                    "\"denver\" -> CO); otherwise null. Null for places outside the US."},
+]
+
+
+def all_fields(t: dict) -> list:
+    return t["fields"] + ([] if t.get("geo") is False else BUILTIN_FIELDS)
+
+
+def digest_sql(where: str) -> str:
+    """One row per query with a compact view of its SERP, for the labeling model."""
+    return f"""
+        SELECT q.query, q.volume, c.cluster, s.features,
+               (SELECT list({{'d': o.domain, 't': o.title}} ORDER BY o.position)
+                FROM serp_organic o WHERE o.query = q.query AND o.position <= 5) AS top
+        FROM queries q LEFT JOIN clusters c USING (query) LEFT JOIN serps s USING (query)
+        WHERE q.status = 'active' AND {where}
+    """
+
+
+def digest_row(r) -> dict:
+    d = {"query": r[0]}
+    if r[1] is not None:
+        d["volume"] = r[1]
+    if r[2] and r[2] != r[0]:
+        d["cluster"] = r[2]
+    if r[3]:
+        d["serp_features"] = r[3]
+    if r[4]:
+        d["top_results"] = [f"{t['d']} — {t['t']}" for t in r[4]]
+    return d
+
+
+def cmd_taxonomy(p: Project, args) -> None:
+    if args.action == "check":
+        t = p.taxonomy()
+        print(f"taxonomy ok: {len(t['fields'])} fields — " + ", ".join(
+            f"{f['key']} ({len(f.get('values', []))} values)" if f["type"] == "enum" else f"{f['key']} (text)"
+            for f in t["fields"]))
+        return
+    # sample: spread across clusters so the proposal sees the whole space
+    con = p.connect()
+    rows = con.execute(digest_sql("true") + """
+        QUALIFY row_number() OVER (PARTITION BY coalesce(c.cluster, q.query)
+                                   ORDER BY q.volume DESC NULLS LAST, q.query) = 1
+        ORDER BY hash(q.query) LIMIT ?""", [args.n]).fetchall()
+    for r in rows:
+        print(json.dumps(digest_row(r), ensure_ascii=False))
+
+
+def labeling_prompt(t: dict) -> str:
+    lines = ["# Labeling instructions", ""]
+    if t.get("context"):
+        lines += [t["context"].strip(), ""]
+    lines += ["Label every search query in the batch. Each input line is a JSON object: the query, and — when",
+              "its SERP was fetched — the cluster it belongs to, the SERP features present and the top results.",
+              "Judge by what the results show Google thinks the searcher wants, not by the wording alone.", "",
+              "## Fields", ""]
+    for f in all_fields(t):
+        lines.append(f"### `{f['key']}` — {f['label']}")
+        if f.get("description"):
+            lines.append(f["description"].strip())
+        if f["type"] == "enum":
+            lines.append("One of:")
+            lines += [f"- `{v['value']}`" + (f" — {v['description']}" if v.get("description") else "")
+                      for v in f["values"]]
+        else:
+            lines.append("Free text, or null.")
+        lines.append("")
+    keys = ", ".join(f'"{f["key"]}": …' for f in all_fields(t))
+    lines += ["## Output", "",
+              "One JSON object per input query, one per line (JSONL), in the same order, nothing else:", "",
+              f'`{{"query": "<echoed exactly>", {keys}}}`', "",
+              "Use only the listed values for enum fields. Do not skip a query."]
+    return "\n".join(lines) + "\n"
+
+
+def unlabeled_where(t: dict) -> str:
+    n = len(all_fields(t))
+    return f"(SELECT count(*) FROM labels l WHERE l.query = q.query) < {n}"
+
+
+def cmd_label(p: Project, args) -> None:
+    t = p.taxonomy()
+    con = p.connect()
+    todo_dir, done_dir = p.labels / "todo", p.labels / "done"
+
+    if args.action == "plan":
+        n = con.execute(f"SELECT count(*) FROM queries q WHERE status = 'active' AND {unlabeled_where(t)}").fetchone()[0]
+        batches = -(-n // args.size)
+        has_key = bool(os.environ.get("ANTHROPIC_API_KEY"))
+        runner = "session" if n <= args.session_max or not has_key else "batch_api"
+        print(json.dumps({"queries_to_label": n, "batch_size": args.size, "batches": batches,
+                          "anthropic_api_key_set": has_key, "recommended_runner": runner,
+                          "why": (f"{n} queries is within the in-session limit of {args.session_max}"
+                                  if n <= args.session_max else
+                                  "above the in-session limit; the Batch API is cheaper and does not use session context"
+                                  if has_key else
+                                  "above the in-session limit but ANTHROPIC_API_KEY is not set — in-session is the only option")}, indent=2))
+        return
+
+    if args.action == "export":
+        for d in (todo_dir, done_dir):
+            d.mkdir(parents=True, exist_ok=True)
+        for f in todo_dir.glob("batch-*.jsonl"):
+            f.unlink()
+        # cluster-mates travel together so they are judged consistently
+        rows = con.execute(digest_sql(unlabeled_where(t)) +
+                           " ORDER BY coalesce(c.cluster, q.query), q.volume DESC NULLS LAST, q.query").fetchall()
+        for i in range(0, len(rows), args.size):
+            with open(todo_dir / f"batch-{i // args.size + 1:04d}.jsonl", "w") as fh:
+                for r in rows[i:i + args.size]:
+                    fh.write(json.dumps(digest_row(r), ensure_ascii=False) + "\n")
+        (p.labels / "PROMPT.md").write_text(labeling_prompt(t))
+        print(f"{len(rows)} queries -> {-(-len(rows) // args.size)} batches in {todo_dir}")
+        print(f"instructions: {p.labels / 'PROMPT.md'}\nwrite each result to {done_dir}/<same file name>")
+        return
+
+    # import
+    files = [Path(f) for f in args.files] or sorted(done_dir.glob("*.jsonl"))
+    fields = {f["key"]: f for f in all_fields(t)}
+    allowed = {k: {v["value"] for v in f["values"]} for k, f in fields.items() if f["type"] == "enum"}
+    active = {r[0] for r in con.execute("SELECT query FROM queries WHERE status = 'active'").fetchall()}
+    ok, bad = 0, []
+    for f in files:
+        for line in f.read_text().splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                bad.append((f.name, line[:60], "not JSON"))
+                continue
+            q = norm(r.get("query", ""))
+            if q not in active:
+                bad.append((f.name, q, "not an active query"))
+                continue
+            row_ok = True
+            for k in fields:
+                v = r.get(k)
+                v = None if v is None or str(v).strip().lower() in ("", "null", "none") else str(v).strip()
+                if k in allowed and v not in allowed[k]:
+                    bad.append((f.name, q, f"{k}={v!r} is not in the taxonomy"))
+                    row_ok = False
+                    continue
+                con.execute("INSERT OR REPLACE INTO labels VALUES (?, ?, ?)", [q, k, v])
+            ok += row_ok
+    left = con.execute(f"SELECT count(*) FROM queries q WHERE status = 'active' AND {unlabeled_where(t)}").fetchone()[0]
+    print(f"{ok} queries labeled from {len(files)} files; {left} active queries still unlabeled")
+    if bad:
+        print(f"{len(bad)} problems (re-run `label export` to re-batch what is missing):")
+        for name, q, why in bad[:20]:
+            print(f"  {name}: {q} — {why}")
+
+
+# ---------------------------------------------------------------------------
+# Geography: the place a query names -> city / county / metro / population
+# ---------------------------------------------------------------------------
+
+GEO_REF = Path(__file__).resolve().parent / "geo" / "us_places.csv.gz"
+STATE_NAMES = {
+    "alabama": "AL", "alaska": "AK", "arizona": "AZ", "arkansas": "AR", "california": "CA",
+    "colorado": "CO", "connecticut": "CT", "delaware": "DE", "district of columbia": "DC",
+    "florida": "FL", "georgia": "GA", "hawaii": "HI", "idaho": "ID", "illinois": "IL",
+    "indiana": "IN", "iowa": "IA", "kansas": "KS", "kentucky": "KY", "louisiana": "LA",
+    "maine": "ME", "maryland": "MD", "massachusetts": "MA", "michigan": "MI", "minnesota": "MN",
+    "mississippi": "MS", "missouri": "MO", "montana": "MT", "nebraska": "NE", "nevada": "NV",
+    "new hampshire": "NH", "new jersey": "NJ", "new mexico": "NM", "new york": "NY",
+    "north carolina": "NC", "north dakota": "ND", "ohio": "OH", "oklahoma": "OK", "oregon": "OR",
+    "pennsylvania": "PA", "rhode island": "RI", "south carolina": "SC", "south dakota": "SD",
+    "tennessee": "TN", "texas": "TX", "utah": "UT", "vermont": "VT", "virginia": "VA",
+    "washington": "WA", "west virginia": "WV", "wisconsin": "WI", "wyoming": "WY",
+}
+PLACE_ALIASES = {"new york city": "new york", "nyc": "new york", "la": "los angeles",
+                 "washington dc": "washington", "dc": "washington", "philly": "philadelphia",
+                 "vegas": "las vegas", "sf": "san francisco"}
+# Legitimate extractions with no single Census place to match: labelled, not failures.
+FOREIGN_PLACES = {
+    "toronto", "calgary", "mississauga", "brampton", "edmonton", "winnipeg", "montreal",
+    "vancouver bc", "ottawa", "burnaby", "richmond hill", "markham", "oakville", "etobicoke",
+    "north york", "vaughan", "kitchener", "saskatoon", "regina", "halifax", "barrie", "guelph",
+    "sydney", "melbourne australia", "brisbane", "perth", "adelaide", "auckland", "dublin",
+    "london", "manchester uk", "singapore", "dubai", "abu dhabi", "canada", "uk", "australia",
+    "united kingdom", "india", "philippines", "ireland", "new zealand", "south africa", "ontario canada",
+}
+US_REGIONS = {
+    "long island", "bay area", "oahu", "lehigh valley", "inland empire", "central florida",
+    "south florida", "north jersey", "south jersey", "cape cod", "the villages", "silicon valley",
+    "twin cities", "dmv", "tri state area", "hudson valley", "central coast", "outer banks",
+    "eastern shore", "upstate new york", "northern virginia", "south shore", "north shore",
+    "west michigan", "central valley", "treasure valley", "southern california",
+    "northern california", "south bay", "east bay", "new england", "pacific northwest", "midwest",
+}
+
+
+def norm_place(s: str) -> str:
+    s = re.sub(r"[.,']", "", s.lower()).replace("-", " ")
+    return re.sub(r"\s+", " ", re.sub(r"\bsaint\b", "st", s)).strip()
+
+
+def cmd_geo(p: Project, args) -> None:
+    """Deterministic matching. The labeling pass only copied the place out of the query;
+    every id, population and metro here comes from the bundled reference table."""
+    cities, counties = defaultdict(list), defaultdict(list)
+    with gzip.open(GEO_REF, "rt", encoding="utf-8", newline="") as fh:
+        for r in csv.DictReader(fh):
+            r["pop"] = int(r["population"]) if r["population"] else -1
+            (cities if r["kind"] == "city" else counties)[norm_place(r["name"])].append(r)
+    for d in (cities, counties):
+        for v in d.values():
+            v.sort(key=lambda r: -r["pop"])
+
+    con = p.connect()
+    rows = con.execute("""
+        SELECT q.query, pl.value, st.value
+        FROM queries q
+        LEFT JOIN labels pl ON pl.query = q.query AND pl.field = 'place'
+        LEFT JOIN labels st ON st.query = q.query AND st.field = 'place_state'
+        WHERE q.status = 'active'""").fetchall()
+    n_labeled = con.execute("SELECT count(DISTINCT query) FROM labels WHERE field = 'place'").fetchone()[0]
+    if not n_labeled:
+        sys.exit("no queries have been labeled yet — the place is extracted by the labeling pass (label export/import)")
+
+    out = []
+    for query, raw, st in rows:
+        st = (st or "").upper() or None
+        if st not in STATE_NAMES.values():
+            st = None
+        hit, how, cls = None, None, "national"
+        key = norm_place(raw) if raw else ""
+        key = PLACE_ALIASES.get(key, key)
+        if key in STATE_NAMES and not st:                       # the place *is* a state
+            st, key = STATE_NAMES[key], ""
+        if key.endswith(" county") and key[:-7] in counties:
+            opts = counties[key[:-7]]
+            in_state = [o for o in opts if o["state"] == st]
+            if in_state:
+                hit, how = in_state[0], "county"
+            elif len(opts) == 1:
+                hit, how = opts[0], "county"
+            else:
+                hit, how = opts[0], "largest_same_county"       # heuristic, flagged
+        elif key in cities:
+            opts = cities[key]
+            in_state = [o for o in opts if o["state"] == st]
+            if in_state:
+                hit, how = in_state[0], "name_state"
+            elif len(opts) == 1:
+                hit, how = opts[0], "unique_name"
+            else:
+                hit, how = opts[0], "largest_same_name"         # heuristic, flagged
+        if hit:
+            cls = "us_matched"
+            out.append([query, raw, hit["name"] if hit["kind"] == "city" else None, hit["state"],
+                        hit["county"], hit["cbsa_title"] or None, hit["cbsa_type"] or None,
+                        hit["pop"] if hit["pop"] >= 0 and hit["kind"] == "city" else None,
+                        int(hit["metro_population"]) if hit["metro_population"] else None, how, cls])
+            continue
+        if key in FOREIGN_PLACES:
+            cls = "foreign"
+        elif key in US_REGIONS:
+            cls = "us_region"
+        elif key:
+            cls = "unresolved"
+        elif st:
+            cls, how = "us_matched", "state"
+        out.append([query, raw, None, st, None, None, None, None, None, how, cls])
+
+    con.execute("DELETE FROM geo")
+    con.executemany("INSERT INTO geo VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", out)
+    print(f"{len(out)} active queries ({n_labeled} labeled)")
+    for label, sql in (("location_class", "location_class"), ("geo_match", "coalesce(geo_match, '(none)')")):
+        print(f"{label}: " + ", ".join(f"{k} {n}" for k, n in con.execute(
+            f"SELECT {sql}, count(*) FROM geo GROUP BY 1 ORDER BY 2 DESC").fetchall()))
+    unres = con.execute("""SELECT place_raw, count(*) FROM geo WHERE location_class = 'unresolved'
+                           GROUP BY 1 ORDER BY 2 DESC LIMIT 10""").fetchall()
+    if unres:
+        print("unresolved places: " + ", ".join(f"{k} ({n})" for k, n in unres))
+
+
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dir", default="query-explorer", help="project folder (default ./query-explorer)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    sub.add_parser("init")
+    sub.add_parser("status")
+
+    s = sub.add_parser("discover", help="free Google Suggest expansion of seeds.txt")
+    s.add_argument("--seeds"); s.add_argument("--mode", default="simple", choices=["simple", "recursive"])
+    s.add_argument("--gl", default="us"); s.add_argument("--hl", default="en")
+    s.add_argument("--limit", type=int, help="expand at most this many seeds this run")
+
+    s = sub.add_parser("add", help="ingest queries from a file")
+    s.add_argument("files", nargs="+"); s.add_argument("--source", required=True)
+    s.add_argument("--seed", help="seed these queries came from, if the file does not say")
+
+    sub.add_parser("review")
+    s = sub.add_parser("cut", help="propose cuts (file of query,reason and/or --pattern)")
+    s.add_argument("files", nargs="*"); s.add_argument("--pattern"); s.add_argument("--reason")
+    s = sub.add_parser("cuts", help="summarize proposed cuts for QA, or apply them")
+    s.add_argument("action", nargs="?", default="show", choices=["show", "apply"])
+    s = sub.add_parser("keep", help="restore queries to active")
+    s.add_argument("queries", nargs="*"); s.add_argument("--pattern")
+
+    sub.add_parser("estimate")
+    s = sub.add_parser("serps", help="fetch one SERP per active query")
+    s.add_argument("--max", type=int, help="the approved number of SerpAPI searches")
+    s.add_argument("--partial", action="store_true", help="with a --max below the total, fetch the top ones")
+    s.add_argument("--import-dir", help="parse existing SerpAPI payloads (*.json.gz) and spend nothing")
+    s.add_argument("--gl", default="us"); s.add_argument("--hl", default="en")
+    s.add_argument("--device", default="desktop", choices=["desktop", "mobile"])
+    s.add_argument("--location", default="United States")
+
+    s = sub.add_parser("cluster")
+    s.add_argument("--common-urls", type=int, default=2, help="shared page-1 URLs needed to join (default 2)")
+
+    s = sub.add_parser("competition", help="WHOIS ranking domains, flag young ones")
+    s.add_argument("--max-age", type=float, default=MAX_AGE_YEARS)
+    s.add_argument("--skip-freq", type=int, default=SKIP_FREQ)
+    s.add_argument("--limit", type=int)
+    s = sub.add_parser("vet"); s.add_argument("domains", nargs="+"); s.add_argument("--undo", action="store_true")
+
+    s = sub.add_parser("taxonomy")
+    s.add_argument("action", choices=["sample", "check"]); s.add_argument("--n", type=int, default=80)
+    s = sub.add_parser("label")
+    s.add_argument("action", choices=["plan", "export", "import"]); s.add_argument("files", nargs="*")
+    s.add_argument("--size", type=int, default=100, help="queries per batch")
+    s.add_argument("--session-max", type=int, default=2000,
+                   help="largest job to label inside the agent session")
+
+    sub.add_parser("geo")
+
+    args = ap.parse_args()
+    handler = {"init": cmd_init, "status": cmd_status, "discover": cmd_discover, "add": cmd_add,
+               "review": cmd_review, "cut": cmd_cut, "cuts": cmd_cuts, "keep": cmd_keep,
+               "estimate": cmd_estimate, "serps": cmd_serps, "cluster": cmd_cluster,
+               "competition": cmd_competition, "vet": cmd_vet, "taxonomy": cmd_taxonomy,
+               "label": cmd_label, "geo": cmd_geo}[args.cmd]
+    handler(Project(args.dir), args)
+
+
+if __name__ == "__main__":
+    main()

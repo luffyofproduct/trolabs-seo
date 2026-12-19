@@ -13,6 +13,7 @@ The skills encode how I do this work by hand. The numbers behind them come from 
 | `serp-brief` | A content brief for one keyword, built from the live Google SERP: search intent, an outline from the topics ranking pages share, must-cover entities, the gaps competitors leave, and word count, similarity and entity-richness targets. |
 | `score-draft` | A draft or live URL scored against those targets, with the missing entities and a short list of edits, most impactful first. |
 | `keyword-map` | Seed topics turned into a page plan. It discovers real queries, clusters them by shared ranking URLs, and maps each cluster to one page with a primary keyword. |
+| `query-explorer` | A query dataset for a whole project, with a local app to slice it. It discovers queries from seeds across every connected source, cleans them with you, fetches and clusters their SERPs, flags the low-competition ones (a domain under three years old on page 1), labels every query against a taxonomy you approve, and maps named places to metros. |
 | `find-domains` | Available exact-match and partial-match domains for a set of keywords, ranked by monthly search volume. |
 | `user-research` | What users of a topic want, what stops them and what sets them off, read from search results, forums, Reddit, YouTube and short video. Stack ranked per user segment and mapped to the questions content must answer, each row traced to a quoted source. |
 | `local-homepage-brief` | A `user-research` result turned into a semantic content brief for a local service business homepage, section by section. |
