@@ -187,12 +187,31 @@ def write_csv(path: Path, header: list, rows: list) -> None:
 # init / status
 # ---------------------------------------------------------------------------
 
+# A project's data never goes into the skill's repository. Its folder is a repository of its own.
+PROJECT_GITIGNORE = """\
+# Query Explorer project. Everything here is project data and is tracked, except:
+__pycache__/
+*.pyc
+.DS_Store
+.env
+secrets.json
+*.duckdb.wal
+*.tmp
+# GitHub refuses files over 100 MB. If data/queries.duckdb grows past that, uncomment the next
+# line; the database can be rebuilt from data/serps/raw, labels/done and needs/done.
+# data/queries.duckdb
+"""
+
+
 def cmd_init(p: Project, args) -> None:
     for d in (p.db_path.parent, p.raw, p.review, p.labels):
         d.mkdir(parents=True, exist_ok=True)
     seeds = p.root / "seeds.txt"
     if not seeds.exists():
         seeds.write_text("")
+    ignore = p.root / ".gitignore"          # the project folder is its own repository: query-explorer-<project>
+    if not ignore.exists():
+        ignore.write_text(PROJECT_GITIGNORE)
     p.connect().close()
     print(f"Query Explorer project ready at {p.root}\n  put seed queries in {seeds.name}, one per line")
 

@@ -11,6 +11,10 @@ One local dataset per project, and an app to slice it: every query worth knowing
 
 The pipeline is the same for every project. The only project-specific file is `taxonomy.json`, written with the user in phase 5. The skill carries no knowledge of any niche.
 
+## Where a project lives
+
+This skill holds no project data. Each project's `query-explorer/` folder is a private git repository of its own, named `query-explorer-<project>` (for example `query-explorer-acme-plumbing`), the same split as an app and its per-project repositories. `qe.py init` writes its `.gitignore`. Everything in the folder is tracked: seeds, `taxonomy.json`, review CSVs, label and needs batches, the raw SERP payloads (they cost credits and cannot be fetched again for free) and the database. If the database passes GitHub's 100 MB file limit, ignore it and say so. If the folder sits inside another repository, add `query-explorer/` to that repository's `.gitignore`. After `init`, check whether the folder is a repository; if not, offer to make it one and to create the private remote. Never put a project's name, queries, taxonomy or findings into this skill's files.
+
 ## The SERP is the evidence
 
 The aim is to understand each query the way Google does, and the results page is where Google shows its reading: which kinds of sites rank, what their titles and snippets promise, whether there is a local pack, ads or an AI Overview, and what people ask next. Every judgment after phase 4 is made from that, not from the wording of the query alone.
