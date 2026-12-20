@@ -78,23 +78,55 @@ Discovery always returns queries that do not belong. Cut them before anything is
 
 ### 5. Taxonomy, with the user
 
-1. `qe.py taxonomy sample` prints queries from across the clusters with their top results. Read it, and ask the user what the project is and what they need to decide with this data.
-2. Propose the labels: three to six fields, each with a short description and its allowed values, each value defined. Good fields separate queries the user would treat differently (who is searching, what they want, whether it fits the project, what page would answer it). Say what each field is for.
-3. The user edits. When they agree, write `query-explorer/taxonomy.json`:
+The labels describe what is there. They do not recommend what to do: which pages to build and which markets to enter is the user's call, so no field says "page to build", "priority" or "opportunity".
+
+**Structure.** Every project gets one tree and a few facets:
+
+- **A category tree** (category → subcategory) for the subject of the query. Each query has exactly one home in it.
+- **Facets** for independent attributes that cut across the tree, so the user can combine them as filters. A facet is single-value (`enum`), or multi-value (`multi`) when a results page holds several of the thing, such as the types of pages ranking.
+
+Do not label what the data already answers. Who ranks comes from the stored results (the **Ranking sites** view). Which query leads a cluster is a rule (the **Role** column: the cluster's highest-volume query is `primary`, the rest `secondary`). Why people search is the user-needs step, mapped per cluster, so do not add a searcher-goal or intent facet that restates it.
+
+**Rules for the tree.** Hold to these; they are what keep it usable:
+
+- 3 to 12 top-level categories, and no more than two levels unless a subcategory is itself too crowded to scan.
+- Mutually exclusive. If a query could sit in two categories, the categories overlap: redraw them, or make the overlapping idea a facet.
+- Split a category only when it is too crowded to scan (roughly 10 to 50 queries or clusters). No subcategory for one or two items.
+- Names of one to three everyday words, the ones searchers use, not internal jargon.
+- No "Other" or "Miscellaneous". If queries do not fit, either a category is missing or those queries should be cut.
+- Every category and subcategory carries a one-sentence rule: what belongs in it and what does not. That sentence is what makes two labelers agree.
+
+**Process.**
+
+1. Inventory. `qe.py taxonomy sample` prints queries from across the clusters with their results. Read it, and `review/active-queries.csv` for the full list. Ask the user what the project is.
+2. Check for a standard first. If the field already has a vocabulary people use (Google Product Taxonomy or UNSPSC for products, Schema.org or IPTC Media Topics for content, a trade's own service list), start from it and trim.
+3. Sort. Group the clusters by subject, the way a card sort would, and see which groups form. Name the groups after what the searchers call them.
+4. Propose the tree and the facets to the user, with the rule for each category and how many clusters fall in it. The user edits.
+5. Write `query-explorer/taxonomy.json` and run `qe.py taxonomy check`:
 
 ```json
 {
   "title": "Query Explorer — <project>",
   "context": "<two sentences: what the project is and who it wants>",
   "fields": [
-    {"key": "intent", "label": "Intent", "description": "…",
-     "values": [{"value": "hire", "description": "…"}, {"value": "research", "description": "…"}]}
+    {"key": "category", "label": "Category", "sub_label": "Subcategory",
+     "values": [
+       {"value": "Demand letters", "description": "Writing, sending or getting a demand letter. Not replies to one.",
+        "subcategories": [
+          {"value": "Templates", "description": "Samples and forms to copy."},
+          {"value": "Cost", "description": "What a lawyer charges to send one."}]},
+       {"value": "Freelance laws", "description": "A statute by name. No subcategories: too few queries to split."}]},
+    {"key": "page_types", "label": "Types of pages ranking", "type": "multi",
+     "description": "Every kind of page on page 1.",
+     "values": [{"value": "local firm page", "description": "…"}, {"value": "template", "description": "…"}]}
   ],
-  "views": [["intent", "state"]]
+  "views": [["category", "state"]]
 }
 ```
 
-`"type": "text"` makes a field free text. `views` adds cross-tab views to the app. Then `qe.py taxonomy check`.
+A category with `subcategories` makes the field a tree; the subcategory is stored as `<key>_sub`. `"type": "multi"` takes a list per query. `"type": "text"` is free text. `views` adds cross-tab views to the app.
+
+After labeling, check the tree against its own rules: `qe.py status` and the app's category view show the counts. Merge a subcategory that came out with a handful of queries; split one that swallowed half the set.
 
 The place a query names is extracted on every project without being in the taxonomy.
 
@@ -130,7 +162,7 @@ These are read off queries and SERPs, not heard from users. Say so when reportin
 uv run <skill-dir>/scripts/server.py        # http://127.0.0.1:8095
 ```
 
-Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; **Motivations**, **Nudges** and **Frictions** views that stack rank each by monthly search volume, with its share of the market, and a **Topics** view with all three side by side; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. Views whose rows are places (states, metros, cities) open with a map: states shaded by the chosen measure, metros and cities as circles sized by it; clicking a place filters to it. Ranked views open with a one-sentence headline and bars in the volume column. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
+Run it in the background and give the user the URL. It has a view per label (a tree also gets a category › subcategory view, a multi-value label a view that counts a query under each value it carries), plus clusters, metros and sources; a **Ranking sites** view of who holds page 1 across whatever is filtered, with each site's average position and age; a **Role** column and a **Primary queries only** button; **Motivations**, **Nudges** and **Frictions** views that stack rank each by monthly search volume, with its share of the market, and a **Topics** view with all three side by side; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. Views whose rows are places (states, metros, cities) open with a map: states shaded by the chosen measure, metros and cities as circles sized by it; clicking a place filters to it. Ranked views open with a one-sentence headline and bars in the volume column. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
 
 ## Output
 

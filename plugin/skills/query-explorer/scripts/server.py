@@ -98,9 +98,16 @@ def load() -> None:
     tax_path = ROOT / "taxonomy.json"
     tax = json.loads(tax_path.read_text()) if tax_path.exists() else {"fields": []}
     label_fields = [f for f in tax.get("fields", []) if f.get("key")]
+    expanded = []
     for f in label_fields:
         f.setdefault("label", f["key"].replace("_", " ").capitalize())
         f.setdefault("type", "enum")
+        expanded.append(f)
+        if f["type"] == "enum" and any(isinstance(v, dict) and v.get("subcategories") for v in f.get("values", [])):
+            f["tree"] = True
+            expanded.append({"key": f["key"] + "_sub", "label": f.get("sub_label", "Subcategory"),
+                             "type": "enum", "sub_of": f["key"]})
+    label_fields = expanded
 
     con.execute(f"ATTACH '{DB_PATH}' AS src (READ_ONLY)")
     try:
@@ -139,6 +146,9 @@ def load() -> None:
             SELECT q.query, q.status, q.cut_reason, q.volume, q.difficulty, q.cpc,
                    s.sources, s.seeds,
                    c.cluster, c.cluster_size,
+                   -- the cluster is named after its top query, so that query is the primary one
+                   CASE WHEN c.cluster IS NULL THEN NULL
+                        WHEN q.query = c.cluster THEN 'primary' ELSE 'secondary' END AS role,
                    sp.query IS NOT NULL AS serp_fetched,
                    lc.low_competition, lc.low_competition_vetted, lc.low_competition_domains,
                    cc.low_competition AS cluster_low_competition,
@@ -159,11 +169,18 @@ def load() -> None:
             LEFT JOIN src.geo g USING (query) LEFT JOIN l USING (query)
             LEFT JOIN {needs} n ON n.topic = {topic}
         """)
+        con.execute("""
+            CREATE OR REPLACE TABLE ranks AS
+            SELECT o.query, o.position AS rank_position, o.site, d.age_years AS site_age
+            FROM src.serp_organic o LEFT JOIN src.domains d ON d.domain = o.site
+            WHERE o.position <= 10 AND o.site <> ''""")
     finally:
         con.execute("DETACH src")
 
     has = lambda col: con.execute(f"SELECT count({col}) FROM rows").fetchone()[0] > 0   # noqa: E731
     lab = [(f["key"], f["label"], f["key"], "enum" if f["type"] == "enum" else "text") for f in label_fields]
+    multi = [f for f in label_fields if f["type"] == "multi"]
+    trees = [f for f in label_fields if f.get("tree")]
     # filterable fields: (key, label, sql column, type)
     fields = [("query", "Query", "query", "text")] + lab + [
         ("low_competition", "Low competition", "low_competition", "bool"),
@@ -182,6 +199,7 @@ def load() -> None:
         ("kd", "Keyword difficulty", "difficulty", "num"),
         ("cpc", "Cost per click", "cpc", "num"),
         ("cluster", "Cluster", "cluster", "text"),
+        ("role", "Role in cluster", "role", "enum"),
         ("cluster_size", "Cluster size", "cluster_size", "num"),
         ("serp_fetched", "SERP fetched", "serp_fetched", "bool"),
         ("top_domains", "Top domains", "top_domains", "text"),
@@ -206,7 +224,8 @@ def load() -> None:
     ]
     geo = has("geo_match") or has("city") or has("state")
     # query view columns: (key, label, sql, format, tooltip sql)
-    qcols = [("query", "Query", "query", "text", None), ("cluster", "Cluster", "cluster", "dim", None)]
+    qcols = [("query", "Query", "query", "text", None), ("cluster", "Cluster", "cluster", "dim", None),
+             ("role", "Role", "role", "dim", None)]
     qcols += [(k, label, k, "dim", None) for k, label, _, _ in lab[:4]]
     if geo:
         qcols.append(("metro", "Metro", "coalesce(metro, state)", "dim", "place || ' — ' || geo_match"))
@@ -220,7 +239,36 @@ def load() -> None:
                " || coalesce(' · People also ask: ' || people_also_ask, '')")]
 
     views = [("cluster", "Clusters", [("coalesce(cluster, '(no SERP yet)')", "cluster", "Cluster")])]
-    views += [(k, label, [(f"coalesce({k}, '(unlabeled)')", k, label)]) for k, label, _, kind in lab if kind == "enum"]
+    for f in label_fields:
+        k, label = f["key"], f["label"]
+        if f.get("sub_of"):
+            continue                                     # shown beside its category, not alone
+        if f.get("tree"):
+            sub = next(x for x in label_fields if x.get("sub_of") == k)
+            views.append((k, label, [(f"coalesce({k}, '(unlabeled)')", k, label)]))
+            views.append((f"{k}_tree", f"{label} › {sub['label']}",
+                          [(f"coalesce({k}, '(unlabeled)')", k, label),
+                           (f"coalesce({sub['key']}, '')", sub["key"], sub["label"])]))
+        elif f["type"] == "enum":
+            views.append((k, label, [(f"coalesce({k}, '(unlabeled)')", k, label)]))
+    # A multi-value label holds several values per query ("a | b"). Its view counts a query
+    # once under each value it carries, so the rows add up to more than the total.
+    view_sources = {}
+    for f in multi:
+        k = f["key"]
+        views.append((k, f["label"], [(f"{k}__item", k, f["label"])]))
+        view_sources[k] = (f"(SELECT *, unnest(string_split({k}, ' | ')) AS {k}__item FROM rows {{where}})", None)
+    # Who ranks: read straight off the stored results, no labeling involved.
+    if has("serp_features") or con.execute("SELECT count(*) FROM ranks").fetchone()[0]:
+        views.append(("site", "Ranking sites", [("site", "site", "Site")]))
+        view_sources["site"] = (
+            "(SELECT r.*, k.site, k.rank_position, k.site_age FROM rows r JOIN ranks k USING (query) {where})",
+            [("n", "Queries it ranks for", "count(DISTINCT query)", "num", "true"),
+             ("clusters", "Clusters", "count(DISTINCT cluster)", "num", None),
+             ("position", "Avg position", "round(avg(rank_position), 1)", "num1", None),
+             ("volume", "Searches / mo of those", "sum(volume)", "vol", None),
+             ("age", "Site age (years)", "max(site_age)", "num1", None),
+             ("top_query", "Top query", "arg_max(query, coalesce(volume, 0))", "text", None)])
     known = {k: (label, col) for k, label, col, _ in fields}
     for combo in tax.get("views", []):                       # project-defined cross views
         if all(k in known for k in combo):
@@ -246,6 +294,7 @@ def load() -> None:
     for key, _, keys in views:
         aliases = {alias for _, alias, _ in keys}
         view_groups[key] = ("needs" if aliases & {"motivation", "nudge", "friction", "topic"} else
+                            "serp" if aliases & {"site"} else
                             "places" if aliases & {"metro", "city", "state"} else
                             "labels" if aliases & label_keys else "core")
 
@@ -259,7 +308,7 @@ def load() -> None:
 
     S.clear()
     S.update(
-        view_maps=view_maps, view_groups=view_groups,
+        view_maps=view_maps, view_groups=view_groups, view_sources=view_sources,
         title=tax.get("title") or f"Query Explorer — {ROOT.parent.name}",
         fields=fields, field_map={k: (col, kind) for k, _, col, kind in fields},
         labels={k: label for k, label, _, _ in fields},
@@ -293,8 +342,9 @@ def load() -> None:
                       + [("status", 3)],
         default_rules=[{"field": "status", "op": "is", "value": "active"}],
         # one-click toggles above the rule list
-        quick_filters=[{"label": "Low competition", "field": "low_competition"},
-                       {"label": "Low-competition clusters", "field": "cluster_low_competition"}],
+        quick_filters=[{"label": "Low competition", "field": "low_competition", "op": "is_true", "value": ""},
+                       {"label": "Low-competition clusters", "field": "cluster_low_competition", "op": "is_true", "value": ""},
+                       {"label": "Primary queries only", "field": "role", "op": "is", "value": "primary"}],
     )
 
 
@@ -363,6 +413,13 @@ def build_where(params: dict) -> tuple[str, list]:
     return (" WHERE " + joiner.join(parts), args) if parts else ("", [])
 
 
+def source_for(group: str, where: str) -> tuple[str, str]:
+    """-> (FROM target, WHERE clause) for a view. Most views read `rows`; a view with its own
+    source (an exploded multi-value label, ranking sites) applies the filter inside it."""
+    src = S["view_sources"].get(group, (None, None))[0]
+    return (src.format(where=where), "") if src else ("rows", where)
+
+
 def tip_list(cond: str) -> str:
     """SQL for the top-20 queries (by volume) matching `cond`, as hover text."""
     lst = f"list(query ORDER BY volume DESC NULLS LAST) FILTER ({cond})"
@@ -390,7 +447,7 @@ def select_for(group: str, tips: bool = True):
         cols.append({"key": alias, "label": label, "fmt": "text"})
         parts.append(f"{sql} AS g_{alias}")
         sortable[alias] = f"g_{alias}"
-    for key, label, sql, fmt, tip in S["aggregates"]:
+    for key, label, sql, fmt, tip in (S["view_sources"].get(group, (None, None))[1] or S["aggregates"]):
         spec = {"key": key, "label": label, "fmt": fmt}
         parts.append(f"{sql} AS a_{key}")
         sortable[key] = f"a_{key}"
@@ -433,13 +490,14 @@ def query(request: Request, limit: int = Query(100, le=1000), offset: int = 0,
     where, args = build_where(dict(request.query_params))
     direction = "ASC" if dir == "asc" else "DESC"
     select, cols, gb, sortable = select_for(group)
-    order = sortable.get(sort) or sortable["volume"]
+    order = sortable.get(sort) or sortable.get("volume") or sortable.get("n")
+    src, w = source_for(group, where)
     rows = con.execute(
-        f"SELECT {select} FROM rows {where}{gb} ORDER BY {order} {direction} NULLS LAST, 1 LIMIT ? OFFSET ?",
+        f"SELECT {select} FROM {src} {w}{gb} ORDER BY {order} {direction} NULLS LAST, 1 LIMIT ? OFFSET ?",
         args + [limit, offset]).fetchall()
     if group:
         keysql = ", ".join(sql for sql, _, _ in S["view_map"][group])
-        total = con.execute(f"SELECT count(*) FROM (SELECT {keysql} FROM rows {where}{gb})", args).fetchone()[0]
+        total = con.execute(f"SELECT count(*) FROM (SELECT {keysql} FROM {src} {w}{gb})", args).fetchone()[0]
     else:
         total = con.execute(f"SELECT count(*) FROM rows {where}", args).fetchone()[0]
     srow = con.execute("SELECT " + ", ".join(sql for _, sql, _ in S["summary"]) + f" FROM rows {where}", args).fetchone()
@@ -527,7 +585,8 @@ def export(request: Request, sort: str = "volume", dir: str = "desc", group: str
     direction = "ASC" if dir == "asc" else "DESC"
     select, cols, gb, sortable = select_for(group, tips=False)
     if group:
-        sql = f"SELECT {select} FROM rows {where}{gb} ORDER BY {sortable.get(sort, 'a_volume')} {direction} NULLS LAST, 1"
+        src, w = source_for(group, where)
+        sql = f"SELECT {select} FROM {src} {w}{gb} ORDER BY {sortable.get(sort, 'a_volume')} {direction} NULLS LAST, 1"
         header = [c["key"] for c in cols]
     else:
         sql = f"SELECT * FROM rows {where} ORDER BY {sortable.get(sort, 'volume')} {direction} NULLS LAST, 1"

@@ -880,6 +880,12 @@ def cmd_vet(p: Project, args) -> None:
 # ---------------------------------------------------------------------------
 
 def check_taxonomy(t: dict) -> dict:
+    """Validate taxonomy.json. A field is one of:
+      enum   one value from a list (the default)
+      multi  any number of values from a list, for what a results page holds several of
+      text   free text
+    An enum whose values carry "subcategories" is a tree: every query gets a category and,
+    where the category has them, one of its subcategories (stored as <key>_sub)."""
     errs = []
     fields = t.get("fields")
     if not isinstance(fields, list) or not fields:
@@ -889,21 +895,36 @@ def check_taxonomy(t: dict) -> dict:
         k = f.get("key", "")
         if not re.fullmatch(r"[a-z][a-z0-9_]*", k):
             errs.append(f"field key {k!r} must be snake_case")
-        if k in seen or k in RESERVED:
-            errs.append(f"field key {k!r} is duplicated or reserved")
+        if k in seen or k in RESERVED or k.endswith("_sub"):
+            errs.append(f"field key {k!r} is duplicated, reserved, or ends in _sub")
         seen.add(k)
         f.setdefault("label", k.replace("_", " ").capitalize())
         f.setdefault("type", "enum")
-        if f["type"] == "enum":
-            vals = f.get("values") or []
+        if f["type"] in ("enum", "multi"):
+            vals = [v if isinstance(v, dict) else {"value": v} for v in f.get("values") or []]
             if len(vals) < 2:
-                errs.append(f"enum field {k!r} needs at least two values")
-            f["values"] = [v if isinstance(v, dict) else {"value": v} for v in vals]
+                errs.append(f"field {k!r} needs at least two values")
+            f["values"] = vals
+            names = [v["value"] for v in vals]
+            if len(set(names)) != len(names):
+                errs.append(f"field {k!r} has duplicate values")
+            for v in vals:
+                subs = [x if isinstance(x, dict) else {"value": x} for x in v.get("subcategories") or []]
+                if subs:
+                    if f["type"] != "enum":
+                        errs.append(f"field {k!r}: only an enum can have subcategories")
+                    if len(subs) < 2:
+                        errs.append(f"{k!r} › {v['value']!r}: a category splits into at least two subcategories")
+                    v["subcategories"] = subs
         elif f["type"] != "text":
-            errs.append(f"field {k!r}: type must be enum or text")
+            errs.append(f"field {k!r}: type must be enum, multi or text")
     if errs:
         sys.exit("taxonomy.json:\n  " + "\n  ".join(errs))
     return t
+
+
+def is_tree(f: dict) -> bool:
+    return f.get("type") == "enum" and any(v.get("subcategories") for v in f.get("values", []))
 
 
 RESERVED = {"query", "status", "cut_reason", "volume", "cpc", "difficulty", "sources", "seeds",
@@ -911,7 +932,7 @@ RESERVED = {"query", "status", "cut_reason", "volume", "cpc", "difficulty", "sou
             "low_competition_domains", "cluster_low_competition", "serp",
             "place", "place_state", "city", "state", "county", "metro", "city_population",
             "metro_population", "geo_match", "location_class",
-            "topic", "nudge", "motivation", "friction"}
+            "topic", "nudge", "motivation", "friction", "role", "site"}
 
 # Labeled on every project, whatever the taxonomy says: the model only copies out
 # the place as written; `qe.py geo` does all the matching against reference data.
@@ -929,7 +950,16 @@ BUILTIN_FIELDS = [
 
 
 def all_fields(t: dict) -> list:
-    return t["fields"] + ([] if t.get("geo") is False else BUILTIN_FIELDS)
+    """Every key the labeling pass returns: the taxonomy's fields, a <key>_sub after each
+    tree, and the built-in place fields."""
+    out = []
+    for f in t["fields"]:
+        out.append(f)
+        if is_tree(f):
+            pairs = {v["value"]: [x["value"] for x in v.get("subcategories", [])] for v in f["values"]}
+            out.append({"key": f["key"] + "_sub", "label": f.get("sub_label", "Subcategory"), "type": "sub",
+                        "of": f["key"], "pairs": pairs})
+    return out + ([] if t.get("geo") is False else BUILTIN_FIELDS)
 
 
 def digest_sql(where: str) -> str:
@@ -1022,13 +1052,27 @@ def labeling_prompt(t: dict) -> str:
               "however reasonable it sounds.", "",
               "## Fields", ""]
     for f in all_fields(t):
-        lines.append(f"### `{f['key']}` — {f['label']}")
+        if f["type"] == "sub":
+            continue                                   # described with its parent, below
+        tree = is_tree(f)
+        lines.append(f"### `{f['key']}`" + (f" and `{f['key']}_sub`" if tree else "") + f" — {f['label']}")
         if f.get("description"):
             lines.append(f["description"].strip())
-        if f["type"] == "enum":
-            lines.append("One of:")
-            lines += [f"- `{v['value']}`" + (f" — {v['description']}" if v.get("description") else "")
-                      for v in f["values"]]
+        if f["type"] in ("enum", "multi"):
+            if tree:
+                lines.append(f"Every query belongs to exactly one category (`{f['key']}`). Where the category "
+                             f"lists subcategories, pick exactly one of them for `{f['key']}_sub`; where it "
+                             f"lists none, `{f['key']}_sub` is null. The rule after each name says what "
+                             "belongs there and what does not.")
+            elif f["type"] == "multi":
+                lines.append("A JSON list of every value that applies, in the order given here; an empty list "
+                             "if none does. List what is there, not what should be.")
+            else:
+                lines.append("One of:")
+            for v in f["values"]:
+                lines.append(f"- `{v['value']}`" + (f" — {v['description']}" if v.get("description") else ""))
+                for x in v.get("subcategories", []):
+                    lines.append(f"  - `{x['value']}`" + (f" — {x['description']}" if x.get("description") else ""))
         else:
             lines.append("Free text, or null.")
         lines.append("")
@@ -1085,8 +1129,9 @@ def cmd_label(p: Project, args) -> None:
     # import
     files = [Path(f) for f in args.files] or sorted(done_dir.glob("*.jsonl"))
     fields = {f["key"]: f for f in all_fields(t)}
-    allowed = {k: {v["value"] for v in f["values"]} for k, f in fields.items() if f["type"] == "enum"}
+    allowed = {k: [v["value"] for v in f["values"]] for k, f in fields.items() if f["type"] in ("enum", "multi")}
     active = {r[0] for r in con.execute("SELECT query FROM queries WHERE status = 'active'").fetchall()}
+    blank = lambda v: v is None or str(v).strip().lower() in ("", "null", "none")   # noqa: E731
     ok, bad = 0, []
     for f in files:
         for line in f.read_text().splitlines():
@@ -1101,16 +1146,37 @@ def cmd_label(p: Project, args) -> None:
             if q not in active:
                 bad.append((f.name, q, "not an active query"))
                 continue
-            row_ok = True
-            for k in fields:
+            row_ok, out = True, {}
+            for k, fld in fields.items():
                 v = r.get(k)
-                v = None if v is None or str(v).strip().lower() in ("", "null", "none") else str(v).strip()
-                if k in allowed and v not in allowed[k]:
+                if fld["type"] == "multi":
+                    items = v if isinstance(v, list) else ([] if blank(v) else re.split(r"\s*[|,;]\s*", str(v)))
+                    items = [str(x).strip() for x in items if not blank(x)]
+                    wrong = [x for x in items if x not in allowed[k]]
+                    if wrong:
+                        bad.append((f.name, q, f"{k}: {wrong} not in the taxonomy"))
+                        row_ok = False
+                        continue
+                    out[k] = " | ".join(x for x in allowed[k] if x in items) or None   # taxonomy order
+                    continue
+                v = None if blank(v) else str(v).strip()
+                if fld["type"] == "enum" and v not in allowed[k]:
                     bad.append((f.name, q, f"{k}={v!r} is not in the taxonomy"))
                     row_ok = False
                     continue
-                con.execute("INSERT OR REPLACE INTO labels VALUES (?, ?, ?)", [q, k, v])
-            ok += row_ok
+                if fld["type"] == "sub":
+                    parent = r.get(fld["of"])
+                    subs = fld["pairs"].get(None if blank(parent) else str(parent).strip(), [])
+                    if (subs and v not in subs) or (not subs and v is not None):
+                        bad.append((f.name, q, f"{k}={v!r} is not a subcategory of {parent!r}"
+                                               + (f" (one of: {', '.join(subs)})" if subs else " (it has none)")))
+                        row_ok = False
+                        continue
+                out[k] = v
+            if row_ok:                                   # a query is stored whole or not at all
+                for k, v in out.items():
+                    con.execute("INSERT OR REPLACE INTO labels VALUES (?, ?, ?)", [q, k, v])
+                ok += 1
     left = con.execute(f"SELECT count(*) FROM queries q WHERE status = 'active' AND {unlabeled_where(t)}").fetchone()[0]
     print(f"{ok} queries labeled from {len(files)} files; {left} active queries still unlabeled")
     if bad:

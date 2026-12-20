@@ -38,6 +38,11 @@ def output_schema(t: dict) -> dict:
     for f in qe.all_fields(t):
         if f["type"] == "enum":
             props[f["key"]] = {"type": "string", "enum": [v["value"] for v in f["values"]]}
+        elif f["type"] == "multi":
+            props[f["key"]] = {"type": "array", "items": {"type": "string", "enum": [v["value"] for v in f["values"]]}}
+        elif f["type"] == "sub":      # which subcategory goes with which category is checked on ingest
+            subs = sorted({x for xs in f["pairs"].values() for x in xs})
+            props[f["key"]] = {"anyOf": [{"type": "string", "enum": subs}, {"type": "null"}]}
         else:
             props[f["key"]] = {"type": ["string", "null"]}
     row = {"type": "object", "properties": props, "required": list(props), "additionalProperties": False}
