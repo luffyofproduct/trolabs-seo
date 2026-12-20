@@ -119,9 +119,9 @@
 
   /* distribution strip */
   .dists {
-    display: grid; gap: 14px 22px; padding: 12px 20px 14px;
+    display: grid; gap: 14px 22px; padding: 8px 20px 14px;
     grid-template-columns: repeat(auto-fit, minmax(228px, 1fr));
-    background: var(--wash); border-bottom: 1px solid var(--ring);
+    border-bottom: 1px solid var(--ring);
   }
   .dist-head {
     display: flex; align-items: baseline; gap: 6px; margin-bottom: 6px;
@@ -166,7 +166,9 @@
   tbody tr:hover { background: var(--wash); }
   td:first-child { min-width: 240px; }
   /* headline: the one thing the current view says */
-  .headline { margin: 0; padding: 14px 20px 2px; font-size: 15px; color: var(--ink-2); }
+  /* the view's title: read first, so it is the largest text below the header */
+  .headline { margin: 0; padding: 18px 20px 4px; font-size: 19px; line-height: 1.35; letter-spacing: -0.01em;
+              color: var(--ink-2); max-width: 980px; }
   .headline b { color: var(--ink); font-weight: 700; }
   .headline:empty { display: none; }
 
@@ -196,6 +198,15 @@
   .maplegend { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); margin: 2px 0 8px; }
   .maplegend span.sw { width: 22px; height: 9px; border-radius: 2px; }
   .maplegend svg { display: block; }
+
+  /* low competition is the thing to spot: the only filled colour in a row */
+  .flag { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap;
+          background: var(--accent); color: #fff; }
+  .modes { flex-wrap: wrap; row-gap: 6px; align-items: center; }
+  .modes .gap { width: 1px; height: 20px; background: var(--baseline); margin: 0 6px; }
+  .dists-toggle { margin: 0; padding: 6px 20px 0; }
+  .dists[hidden] { display: none; }
+  .mapcap { font-size: 12px; color: var(--muted); margin: 0 0 10px; max-width: 880px; }
 
   .quick { display: inline-flex; gap: 6px; }
   .quick button {
@@ -298,9 +309,9 @@
 <header>
   <h1 id="title">Query Explorer</h1>
   <span class="sub" id="hdrCount">loading…</span>
+  <button class="link" type="button" id="reload" title="Pick up data the pipeline has written since the app started">Reload data</button>
   <div class="spacer"></div>
   <div class="modes" id="modes"></div>
-  <button class="link" type="button" id="reload" title="Pick up data the pipeline has written since the app started">Reload data</button>
 </header>
 
 <main>
@@ -334,11 +345,12 @@
       <div class="maphead">
         <span class="t" id="mapTitle"></span>
         <div class="seg" role="group" aria-label="Map measure" id="mapMetric"></div>
-        <span class="note" id="mapNote"></span>
       </div>
       <div class="mapwrap" id="map"></div>
       <div class="maplegend" id="mapLegend"></div>
+      <p class="mapcap" id="mapNote"></p>
     </div>
+    <p class="dists-toggle"><button class="link" type="button" id="distsToggle" aria-expanded="true">Hide breakdown</button></p>
     <div class="dists" id="dists"></div>
     <div class="tablewrap">
       <table><thead id="head"></thead><tbody id="body"></tbody></table>
@@ -514,15 +526,20 @@
   };
   var money = function (v) { return (v == null || v === 0) ? "—" : "$" + Number(v).toFixed(2); };
   var DASH = '<span class="dim">—</span>';
+  // labels are stored as snake_case; people read words. Display only: filters keep the stored value.
+  var nice = function (v) {
+    return (typeof v === "string" && v.indexOf("_") >= 0 && v.indexOf(" ") < 0) ? v.replace(/_/g, " ") : v;
+  };
   function fmt(v, f) {
     if (f === "kd") return v == null ? DASH : '<span class="kd">' + (Math.round(v * 10) / 10) + "</span>";
     if (f === "money") return money(v);
     if (f === "vol") return fmtV(v);
     if (f === "num") return v == null ? DASH : fmtN(v);
     if (f === "bool") return v == null ? DASH : (v ? "✓" : "");
+    if (f === "flag") return v == null ? DASH : (v ? '<span class="flag">Low</span>' : "");
     if (f === "pct") return v == null ? DASH : Math.round(v) + "%";
     if (f === "pct1") return v == null ? DASH : Number(v).toFixed(1) + "%";
-    return (v == null || v === "") ? DASH : esc(v);
+    return (v == null || v === "") ? DASH : esc(nice(v));
   }
 
   // ---------- rule builder ----------
@@ -602,7 +619,7 @@
           (r.value || []).forEach(function (v, vi) {
             var chip = document.createElement("span");
             chip.className = "chip";
-            chip.appendChild(document.createTextNode(v));
+            chip.appendChild(document.createTextNode(nice(v)));
             var x = document.createElement("button");
             x.type = "button"; x.textContent = "×"; x.title = "Remove";
             x.addEventListener("click", function () { r.value.splice(vi, 1); drawRules(); apply(); });
@@ -612,7 +629,7 @@
           var pick = document.createElement("select");
           opt(pick, "", "+ add value");
           (f.values || []).forEach(function (v) {
-            if ((r.value || []).indexOf(v) < 0) opt(pick, v, v);
+            if ((r.value || []).indexOf(v) < 0) opt(pick, v, nice(v));
           });
           pick.addEventListener("change", function () {
             if (!pick.value) return;
@@ -626,7 +643,7 @@
           var sel = document.createElement("select");
           sel.className = "val";
           opt(sel, "", "Select value…");
-          f.values.forEach(function (v) { opt(sel, v, v, v === r.value); });
+          f.values.forEach(function (v) { opt(sel, v, nice(v), v === r.value); });
           sel.addEventListener("change", function () { r.value = sel.value; apply(); });
           row.appendChild(sel);
         } else {
@@ -716,8 +733,10 @@
   }
 
   // ---------- distributions ----------
-  var RAMP = ["#b7d3f6", "#86b6ef", "#5598e7", "#2a78d6", "#1c5cab", "#104281"];
-  var OTHER = "#c3c2b7";
+  // The largest value carries the colour; the rest step back into grays. These values have
+  // no order, so a light-to-dark ramp would suggest one.
+  var RAMP = ["#2a78d6", "#a9a8a0", "#bdbcb4", "#cfcec7", "#dddcd6", "#e8e7e2"];
+  var OTHER = "#f0efeb";
 
   function drawDists(dists) {
     var box = el("dists");
@@ -745,7 +764,7 @@
         var seg = document.createElement("span");
         seg.style.width = pct.toFixed(2) + "%";
         seg.style.background = color;
-        seg.title = it.k + " — " + fmtN(it.n) + " queries (" + pct.toFixed(1) + "%), " +
+        seg.title = nice(it.k) + " — " + fmtN(it.n) + " queries (" + pct.toFixed(1) + "%), " +
                     fmtV(it.vol) + " searches/mo";
         if (clickable) seg.addEventListener("click", go); else seg.style.cursor = "default";
         stack.appendChild(seg);
@@ -754,10 +773,10 @@
         b.type = "button";
         b.title = seg.title;
         b.disabled = !clickable;
-        b.innerHTML = '<span class="sw" style="background:' + color + '"></span><span>' + esc(it.k) +
+        b.innerHTML = '<span class="sw" style="background:' + color + '"></span><span>' + esc(nice(it.k)) +
           '</span><span class="pc">' + pct.toFixed(0) + "%</span>";
         if (clickable) b.addEventListener("click", go);
-        legend.appendChild(b);
+        if (i < 3 || (it.other && d.items.length <= 5)) legend.appendChild(b);   // name the leaders; hover for the rest
       });
 
       wrap.appendChild(stack);
@@ -830,12 +849,40 @@
     if (!d.rows.length) el("state").textContent = "No rows match these filters.";
   }
 
+  // the breakdown is detail: one click hides it, and the choice is remembered
+  (function () {
+    var btn = el("distsToggle"), hide = false;
+    try { hide = localStorage.getItem("qe.hideBreakdown") === "1"; } catch (e) {}
+    var set = function () {
+      el("dists").hidden = hide;
+      btn.textContent = hide ? "Show breakdown" : "Hide breakdown";
+      btn.setAttribute("aria-expanded", String(!hide));
+    };
+    btn.addEventListener("click", function () {
+      hide = !hide;
+      try { localStorage.setItem("qe.hideBreakdown", hide ? "1" : "0"); } catch (e) {}
+      set();
+    });
+    set();
+  })();
+
   // ---------- headline ----------
   // One sentence for what the ranking says, when the view is ranked by volume.
   function drawHeadline(d, idx, show) {
     var box = el("headline");
     box.innerHTML = "";
-    if (!group || sort !== "volume" || dir !== "desc" || offset !== 0) return;
+    if (!group) {
+      // the query list: say what is on screen, with the number worth noticing in bold
+      var sm = {};
+      d.summary.forEach(function (x) { sm[x.label] = x.value; });
+      if (sm["queries"] == null) return;
+      var low = sm["low competition"] || 0;
+      box.innerHTML = "<b>" + fmtN(sm["queries"]) + "</b> queries, " + fmtV(sm["searches / mo"]) + " searches a month" +
+        (sm["SERPs fetched"] ? ". <b>" + fmtN(low) + "</b> " + (low === 1 ? "is" : "are") + " low competition (" +
+          fmtN(sm["low-competition clusters"] || 0) + " clusters)." : ".");
+      return;
+    }
+    if (sort !== "volume" || dir !== "desc" || offset !== 0) return;
     if (idx.share == null || idx.volume == null) return;
     var named = d.rows.filter(function (r) {
       var k = String(r[0] == null ? "" : r[0]);
@@ -843,7 +890,7 @@
     });
     if (named.length < 2) return;
     var keyCols = show.filter(function (c) { return c.fmt === "text" && c.key !== "top_query"; }).length;
-    var name = function (r) { return r.slice(0, keyCols).filter(Boolean).join(" · "); };
+    var name = function (r) { return r.slice(0, keyCols).filter(Boolean).map(nice).join(" · "); };
     var top = named[0], top3 = named.slice(0, 3).reduce(function (a, r) { return a + r[idx.share]; }, 0);
     var html = "<b>" + esc(name(top)) + "</b> is the largest: " + fmtV(top[idx.volume]) + " searches a month, <b>" +
                Number(top[idx.share]).toFixed(1) + "%</b> of the volume in this view.";
@@ -1017,7 +1064,14 @@
     VIEWMAP = {};
     views.forEach(function (v) { if (v.map) VIEWMAP[v.key] = v.map; });
     var box = el("modes");
-    [{ key: "", label: "Queries" }].concat(views).forEach(function (v) {
+    var lastGroup = "core";
+    [{ key: "", label: "Queries", group: "core" }].concat(views).forEach(function (v) {
+      if ((v.group || "core") !== lastGroup) {          // related views sit together
+        var gap = document.createElement("span");
+        gap.className = "gap";
+        box.appendChild(gap);
+        lastGroup = v.group || "core";
+      }
       var b = document.createElement("button");
       b.className = "mode"; b.type = "button"; b.textContent = v.label;
       b.setAttribute("aria-pressed", String(v.key === group));

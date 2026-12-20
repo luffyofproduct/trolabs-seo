@@ -179,8 +179,8 @@ def load() -> None:
         ("sources", "Found by", "sources", "enum"),
         ("seeds", "Seed", "seeds", "text"),
         ("volume", "Volume / mo", "volume", "num"),
-        ("kd", "Difficulty", "difficulty", "num"),
-        ("cpc", "CPC", "cpc", "num"),
+        ("kd", "Keyword difficulty", "difficulty", "num"),
+        ("cpc", "Cost per click", "cpc", "num"),
         ("cluster", "Cluster", "cluster", "text"),
         ("cluster_size", "Cluster size", "cluster_size", "num"),
         ("serp_fetched", "SERP fetched", "serp_fetched", "bool"),
@@ -210,11 +210,11 @@ def load() -> None:
     qcols += [(k, label, k, "dim", None) for k, label, _, _ in lab[:4]]
     if geo:
         qcols.append(("metro", "Metro", "coalesce(metro, state)", "dim", "place || ' — ' || geo_match"))
-    qcols += [("sources", "Found by", "sources", "dim", "seeds"),
-              ("volume", "Volume / mo", "volume", "vol", None),
-              ("kd", "KD", "difficulty", "kd", None),
-              ("cpc", "CPC", "cpc", "money", None),
-              ("low_competition", "Low comp", "low_competition", "bool", "low_competition_domains"),
+    # where each query was found stays a filter and a view; it is not worth a column on every row
+    qcols += [("volume", "Searches / mo", "volume", "vol", None),
+              ("kd", "Difficulty", "difficulty", "kd", None),
+              ("cpc", "Cost / click", "cpc", "money", None),
+              ("low_competition", "Competition", "low_competition", "flag", "low_competition_domains"),
               ("serp", "SERP", "serp_fetched", "bool",
                "'Top: ' || top_domains || coalesce(' · Features: ' || nullif(serp_features, ''), '')"
                " || coalesce(' · People also ask: ' || people_also_ask, '')")]
@@ -241,6 +241,14 @@ def load() -> None:
         views.append(("metro", "Metros", [("coalesce(metro, state, '(' || location_class || ')')", "metro", "Metro")]))
     views.append(("sources", "Found by", [("sources", "sources", "Found by")]))
 
+    label_keys = {k for k, _, _, _ in lab}
+    view_groups = {}
+    for key, _, keys in views:
+        aliases = {alias for _, alias, _ in keys}
+        view_groups[key] = ("needs" if aliases & {"motivation", "nudge", "friction", "topic"} else
+                            "places" if aliases & {"metro", "city", "state"} else
+                            "labels" if aliases & label_keys else "core")
+
     # a view whose rows are places also gets a map
     view_maps = {}
     for key, _, keys in views:
@@ -251,7 +259,7 @@ def load() -> None:
 
     S.clear()
     S.update(
-        view_maps=view_maps,
+        view_maps=view_maps, view_groups=view_groups,
         title=tax.get("title") or f"Query Explorer — {ROOT.parent.name}",
         fields=fields, field_map={k: (col, kind) for k, _, col, kind in fields},
         labels={k: label for k, label, _, _ in fields},
@@ -259,13 +267,12 @@ def load() -> None:
         # aggregate columns: (key, label, sql, format, filter for the hover list)
         aggregates=[
             ("n", "Queries", "count(*)", "num", "true"),
-            ("volume", "Volume / mo", "sum(volume)", "vol", None),
+            ("volume", "Searches / mo", "sum(volume)", "vol", None),
             ("share", "Share of volume", "round(100.0 * sum(volume) / nullif(sum(sum(volume)) OVER (), 0), 1)", "pct1", None),
-            ("topics", "Topics", "count(DISTINCT topic)", "num", None),
-            ("kd", "Median KD", "median(difficulty)", "kd", None),
-            ("cpc", "Mean CPC", "round(avg(cpc), 2)", "money", None),
+            *([("topics", "Topics", "count(DISTINCT topic)", "num", None)] if has("motivation") else []),
+            ("kd", "Typical difficulty", "median(difficulty)", "kd", None),
+            ("cpc", "Avg cost / click", "round(avg(cpc), 2)", "money", None),
             ("serps", "SERPs", "count(*) FILTER (serp_fetched)", "num", None),
-            ("assessed", "Assessed", "count(low_competition)", "num", None),
             ("low_competition", "Low competition", "count(*) FILTER (low_competition)", "num", "low_competition"),
             ("low_competition_pct", "Low-comp %",
              "round(100.0 * count(*) FILTER (low_competition) / nullif(count(low_competition), 0))", "pct", None),
@@ -278,8 +285,8 @@ def load() -> None:
             ("SERPs fetched", "count(*) FILTER (serp_fetched)", "num"),
             ("low competition", "count(*) FILTER (low_competition)", "num"),
             ("low-competition clusters", "count(DISTINCT cluster) FILTER (cluster_low_competition)", "num"),
-            ("median KD", "median(difficulty)", "kd"),
-            ("mean CPC", "round(avg(cpc), 2)", "money"),
+            ("typical difficulty", "median(difficulty)", "kd"),
+            ("average cost per click", "round(avg(cpc), 2)", "money"),
         ],
         distributions=[(k, 6) for k, _, _, kind in lab if kind == "enum"][:5]
                       + [("sources", 5)] + ([("location_class", 5)] if geo else [])
@@ -406,7 +413,8 @@ def get_schema():
                 f"SELECT {col} FROM rows WHERE {col} IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC").fetchall()]
         fields.append(f)
     return {"title": S["title"], "fields": fields,
-            "views": [{"key": k, "label": label, "map": S["view_maps"].get(k)} for k, label, _ in S["views"]],
+            "views": [{"key": k, "label": label, "map": S["view_maps"].get(k), "group": S["view_groups"].get(k)}
+                      for k, label, _ in S["views"]],
             "default_rules": S["default_rules"], "quick_filters": S["quick_filters"],
             "total": con.execute("SELECT count(*) FROM rows").fetchone()[0]}
 
