@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["duckdb", "fastapi", "uvicorn"]
+# dependencies = ["duckdb", "fastapi", "uvicorn", "gw-dsl-parser==0.1.49.1"]
 # ///
 """Query Explorer — the local app over a Query Explorer project.
 
@@ -26,6 +26,7 @@ import gzip
 import io
 import json
 import math
+import re
 import shutil
 import sys
 import tempfile
@@ -36,6 +37,7 @@ from pathlib import Path
 import duckdb
 import uvicorn
 from fastapi import FastAPI, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
 HERE = Path(__file__).resolve().parent
@@ -103,6 +105,7 @@ app = FastAPI(title="Query Explorer")
 MAX_BLOCK = 1000          # rows per /api/query response
 VALUES_CAP = 200          # values listed per enum field; past it the picker searches the server
 COPY_CAP = 20_000         # queries the copy button puts on the clipboard
+CHART_CAP = 5000          # rows one chart query may return
 LONG_TEXT = 60            # a text column averaging more characters than this is prose, not a label
 GROUP_CACHE = 12          # grouped results kept ready for paging
 
@@ -712,7 +715,11 @@ def get_schema():
             "views": [{"key": k, "label": label, "map": S["view_maps"].get(k), "group": S["view_groups"].get(k),
                        "columns": column_specs(k)} for k, label, _ in S["views"]],
             "default_rules": S["default_rules"], "quick_filters": S["quick_filters"],
-            "taxonomy": bool(S["tree_field"]), "total": S["total"]}
+            "taxonomy": bool(S["tree_field"]), "total": S["total"],
+            # Explore's field list, in Graphic Walker's terms: numbers to measure, everything else to break down by
+            "chart_fields": [{"fid": k, "name": label, "semanticType": "quantitative" if kind == "num" else "nominal",
+                              "analyticType": "measure" if kind == "num" else "dimension"}
+                             for k, label, _, kind in chart_fields()]}
 
 
 @app.get("/api/values")
@@ -829,6 +836,94 @@ def tree(request: Request):
     return {"field": k, "sub_field": sub, "label": f["label"],
             "sub_label": next((x["label"] for x in S["fields_raw"] if x.get("sub_of") == k), "Subcategory"),
             "total_volume": sum(n["volume"] for n in nodes), "total_n": sum(n["n"] for n in nodes), "nodes": nodes}
+
+
+# ---- Explore: Graphic Walker asks its questions here, and DuckDB answers them ----
+
+CHART_TYPES = {"num": "number", "bool": "bool"}
+
+
+def chart_fields() -> list:
+    """The fields Explore offers: all but the long prose ones, which no axis can show."""
+    return [f for f in S["fields"] if f[0] not in S["long_text"]]
+
+
+class _Parser:
+    """Graphic Walker's query payload -> SQL, by Kanaries' own gw-dsl-parser (a WASM module)."""
+
+    def __init__(self):
+        self.parser, self.calls, self.lock = None, 0, threading.Lock()
+
+    def sql(self, table: str, payload: dict, meta: list) -> str:
+        with self.lock:
+            # Each call leaves an instance behind in the module's store, and a store holds 10,000.
+            if self.parser is None or self.calls >= 1000:
+                from gw_dsl_parser.core import DslToSqlWasm      # loaded on first use: the rest of the app starts without it
+                self.parser, self.calls = DslToSqlWasm(), 0
+            self.calls += 1
+            sql = self.parser.get_sql_from_payload(table, payload, {table: meta})
+        # The parser reports a payload it cannot handle by returning the message in place of SQL.
+        if not sql.lstrip().upper().startswith(("SELECT", "WITH")):
+            raise ValueError(f"gw-dsl-parser cannot turn this into SQL: {sql}")
+        # distinctCount compares every field with a text placeholder, which DuckDB refuses for numbers.
+        sql = re.sub(r"""IFNULL\(("(?:[^"]|"")+"), 'kanaries__empty'\)""", r"IFNULL(CAST(\1 AS VARCHAR), 'kanaries__empty')", sql)
+        found = duckdb.extract_statements(sql)
+        if len(found) != 1 or found[0].type != duckdb.StatementType.SELECT:
+            raise ValueError("only a single SELECT may run here")
+        return sql
+
+
+PARSER = _Parser()
+
+
+def _plain(v):
+    """A value as Graphic Walker expects it in JSON."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if v is None or isinstance(v, (bool, int, str)):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    return float(v) if hasattr(v, "as_tuple") else str(v)
+
+
+@app.post("/api/compute")
+async def compute(request: Request):
+    """One Graphic Walker query over the filtered set. The browser gets the answer, never the rows
+    behind it. An answer of more than CHART_CAP rows is cut, and the response says how."""
+    # a JSON body cannot be sent here by another site without this server's consent, which it never gives
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        return JSONResponse({"error": "send application/json"}, status_code=415)
+    payload, params = await request.json(), dict(request.query_params)
+    return await run_in_threadpool(_compute, payload, params)
+
+
+def _compute(payload: dict, params: dict):
+    fields = chart_fields()
+    where, args = build_where(params)
+    c = cur()
+    try:
+        sql = PARSER.sql("chart_rows", payload, [{"key": k, "type": CHART_TYPES.get(kind, "string")} for k, _, _, kind in fields])
+        rows_cte = f"WITH chart_rows AS (SELECT {', '.join(f'{col} AS {k}' for k, _, col, _ in fields)} FROM rows {where})"
+        c.execute(f"{rows_cte} {sql}", args)
+        names = [d[0] for d in c.description]
+        got, capped = c.fetchmany(CHART_CAP + 1), None
+        if len(got) > CHART_CAP:
+            total = c.execute(f"{rows_cte} SELECT count(*) FROM ({sql})", args).fetchone()[0]
+            ops = [q for step in payload["workflow"] if step.get("type") == "view" for q in step["query"]]
+            if ops and ops[-1]["op"] == "aggregate" and ops[-1].get("measures"):
+                # keep the groups that matter most to the chart
+                by = ops[-1]["measures"][0]["asFieldKey"].replace('"', '""')
+                got = c.execute(f'{rows_cte} SELECT * FROM ({sql}) ORDER BY "{by}" DESC NULLS LAST LIMIT {CHART_CAP}', args).fetchall()
+                capped = {"kept": CHART_CAP, "of": total, "how": "largest"}
+            else:
+                got = c.execute(f"{rows_cte} SELECT * FROM ({sql}) USING SAMPLE reservoir({CHART_CAP} ROWS) REPEATABLE (1)", args).fetchall()
+                capped = {"kept": CHART_CAP, "of": total, "how": "sample"}
+    except (ValueError, duckdb.Error) as e:
+        return JSONResponse({"error": str(e).split("\n\n")[0]}, status_code=400)
+    finally:
+        c.close()
+    return JSONResponse({"rows": [dict(zip(names, map(_plain, r))) for r in got], "capped": capped})
 
 
 @app.get("/api/states")

@@ -4,6 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Query Explorer</title>
+<!-- What Graphic Walker's browser build imports. Nothing here is fetched until Explore is first opened. -->
+<script type="importmap">
+{ "imports": {
+  "react": "https://esm.sh/react@19.3.1",
+  "react-dom": "https://esm.sh/react-dom@19.3.1?deps=react@19.3.1,scheduler@0.28.0",
+  "react-dom/client": "https://esm.sh/react-dom@19.3.1/client?deps=react@19.3.1,scheduler@0.28.0",
+  "react-dom/server": "https://esm.sh/react-dom@19.3.1/server?deps=react@19.3.1,scheduler@0.28.0",
+  "styled-components": "https://esm.sh/styled-components@6.1.19?deps=react@19.3.1,react-dom@19.3.1",
+  "graphic-walker": "https://cdn.jsdelivr.net/npm/@kanaries/graphic-walker@0.6.0/dist/graphic-walker.es.js"
+} }
+</script>
 <style>
   :root {
     color-scheme: light;
@@ -223,6 +234,13 @@
   .dists[hidden] { display: none; }
   .mapcap { font-size: 12px; color: var(--muted); margin: 0 0 10px; max-width: 880px; }
 
+  /* explore: Graphic Walker draws itself inside a shadow root, so none of this page's styles reach it */
+  .explorebox { padding: 10px 20px 28px; }
+  .explorebox[hidden], .explorebox [hidden] { display: none; }
+  .explorebox .msg { margin: 0 0 8px; font-size: 13px; color: var(--ink-2); }
+  .explorebox .msg.on { background: var(--wash); border-radius: 6px; padding: 6px 10px; }
+  #explore { min-height: 640px; }
+
   /* taxonomy tree */
   .treebox { padding: 6px 20px 28px; max-width: 1180px; }
   .treebox[hidden] { display: none; }
@@ -393,6 +411,10 @@
     <p class="dists-toggle"><button class="link" type="button" id="distsToggle" aria-expanded="true">Hide breakdown</button></p>
     <div class="dists" id="dists"></div>
     <div class="treebox" id="treebox" hidden></div>
+    <div class="explorebox" id="explorebox" hidden>
+      <p class="msg" id="exploreMsg" role="status" hidden></p>
+      <div id="explore"></div>
+    </div>
     <div class="gridbar" id="gridbar">
       <input type="search" id="search" placeholder="Search this table…" aria-label="Search this table" autocomplete="off">
       <span class="note" id="rowNote"></span>
@@ -799,7 +821,8 @@
     });
   }
 
-  var isView = function () { return group !== "" && group !== TREE; };
+  var noTable = function () { return group === TREE || group === EXPLORE; };
+  var isView = function () { return group !== "" && !noTable(); };
   function tf(key) { return tableFilters[key] || (tableFilters[key] = { model: {}, search: "" }); }
   function hasTf(key) { return Object.keys(tf(key).model).length > 0 || tf(key).search !== ""; }
 
@@ -821,7 +844,7 @@
   }
 
   // the rules changed, so every row may have: start the table again from the top
-  function apply() { load(); resetRows(); }
+  function apply() { load(); resetRows(); explore(); }
 
   var seq = 0, OVERVIEW = null;
   // everything above the table: the summary, the breakdown, the map or the tree
@@ -1040,7 +1063,7 @@
   function buildGrid() {
     if (grid) { grid.destroy(); grid = null; }
     gridFor = null;
-    if (group === TREE) return;
+    if (noTable()) return;
     if (!window.agGrid) { say("The table could not load: AG Grid comes from cdn.jsdelivr.net and this browser could not reach it."); return; }
     var ids = COLUMNS[group].filter(function (c) { return c.id; }).map(function (c) { return c.key; });
     say("Loading…");
@@ -1091,10 +1114,10 @@
 
   // "N of M rows shown", and what still applies from the Queries table when looking at another view
   function drawNotes() {
-    var own = group !== TREE && hasTf(group), away = group !== "" && hasTf("");
+    var own = !noTable() && hasTf(group), away = group !== "" && hasTf("");
     var q = OVERVIEW && OVERVIEW.queries, of = group === "" ? (q ? q.of : null) : allRows;
-    el("search").hidden = el("columns").hidden = el("rowNote").hidden = group === TREE;
-    el("gridbar").hidden = group === TREE && !away;
+    el("search").hidden = el("columns").hidden = el("rowNote").hidden = noTable();
+    el("gridbar").hidden = noTable() && !away;
     el("rowNote").className = "note" + (own ? " on" : "");
     el("rowNote").innerHTML = shownRows == null ? "" :
       own && of != null ? "<b>" + fmtN(shownRows) + "</b> of " + fmtN(of) + " rows shown" : fmtN(shownRows) + (shownRows === 1 ? " row" : " rows");
@@ -1110,7 +1133,7 @@
       el("search").value = "";
       if (grid) grid.setFilterModel(null);
     }
-    load(); resetRows();
+    load(); resetRows(); explore();
   }
 
   // Show, hide, pin and reset columns (AG Grid's own chooser is not in the Community edition).
@@ -1258,8 +1281,8 @@
   function loadTree(mine) {
     var on = group === TREE;
     el("treebox").hidden = !on;
-    el("tablewrap").hidden = on;
-    document.querySelector(".bar .right").style.visibility = on ? "hidden" : "";
+    el("tablewrap").hidden = noTable();
+    document.querySelector(".bar .right").style.display = noTable() ? "none" : "";
     if (!on) return;
     var p = params();
     fetch("/api/tree?" + p.toString()).then(function (r) { return r.json(); }).then(function (t) {
@@ -1343,6 +1366,99 @@
       box.appendChild(c.node);
     });
   }
+
+  // ---------- explore ----------
+  // Graphic Walker in computation mode: it sends each chart's question to /api/compute and gets back the
+  // answer, worked out by DuckDB over the same filtered set as everything else on the page.
+  var CHART_FIELDS = [], dataVersion = 0;
+  var gw = null, gwLoading = false;      // {React, root, Walker, store}, once loaded
+  var gwAsked = null;                    // the filters and data the charts on screen were computed from
+  var chartsKey = function () { return "qe.charts." + TITLE; };
+
+  function exploreSay(text, on) {
+    el("exploreMsg").hidden = !text;
+    el("exploreMsg").className = "msg" + (on ? " on" : "");
+    el("exploreMsg").textContent = text || "";
+  }
+
+  function explore() {
+    var on = group === EXPLORE;
+    el("explorebox").hidden = !on;
+    if (!on) return;
+    el("tablewrap").hidden = true;
+    if (!gw) { loadWalker(); return; }
+    var p = params();
+    p.delete("sort"); p.delete("dir");
+    var asked = TITLE + "|" + dataVersion + "|" + p.toString();
+    if (asked === gwAsked) return;       // back from another view with nothing changed: keep what is drawn
+    gwAsked = asked;
+    exploreSay("");
+    drawWalker(p.toString());
+  }
+
+  function loadWalker() {
+    if (gwLoading) return;
+    gwLoading = true;
+    exploreSay("Loading the chart builder…");
+    window.process = window.process || { env: { NODE_ENV: "production" } };     // its build reads this
+    Promise.all([import("react"), import("react-dom/client"), import("graphic-walker")]).then(function (m) {
+      var React = m[0].default || m[0];
+      // a chart that cannot be drawn must not take the page with it
+      var Guard = function (props) { React.Component.call(this, props); this.state = { error: null }; };
+      Guard.prototype = Object.create(React.Component.prototype);
+      Guard.prototype.constructor = Guard;
+      Guard.getDerivedStateFromError = function (e) { return { error: e }; };
+      Guard.prototype.render = function () {
+        if (!this.state.error) return this.props.children;
+        return React.createElement("p", { className: "msg on" }, "The chart builder stopped: " + this.state.error.message + " ",
+          React.createElement("button", { className: "link", type: "button", onClick: function () {
+            try { localStorage.removeItem(chartsKey()); } catch (e) {}
+            location.reload();
+          } }, "Start again without the saved charts"));
+      };
+      var saved;
+      try { saved = JSON.parse(localStorage.getItem(chartsKey())) || undefined; } catch (e) {}
+      gw = { React: React, Guard: Guard, root: m[1].createRoot(el("explore")), Walker: m[2].GraphicWalker, store: { current: null }, charts: saved };
+      explore();
+    }).catch(function (e) {
+      exploreSay("The chart builder could not load. It comes from cdn.jsdelivr.net and esm.sh, and this browser could not get it (" +
+                 e.message + "). Everything else on this page works without it; reload the page to try again.", true);
+    }).then(function () { gwLoading = false; });
+  }
+
+  function drawWalker(query) {
+    var asked = gwAsked;
+    var compute = function (payload) {
+      return fetch("/api/compute?" + query, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload)
+      }).then(function (r) { return r.json(); }).then(function (d) {
+        if (asked === gwAsked && payload.tag !== "profiling") {
+          if (d.error) exploreSay("This chart could not be computed: " + d.error, true);
+          else if (d.capped) exploreSay("Too many points to draw them all: this shows " + (d.capped.how === "sample"
+            ? "a random sample of " + fmtN(d.capped.kept) + " of the " + fmtN(d.capped.of) + " rows."
+            : "the " + fmtN(d.capped.kept) + " largest of " + fmtN(d.capped.of) + " groups."), true);
+          else exploreSay("");
+        }
+        if (d.error) throw new Error(d.error);
+        return d.rows;
+      });
+    };
+    gw.fields = gw.fields && JSON.stringify(gw.fields) === JSON.stringify(CHART_FIELDS) ? gw.fields : CHART_FIELDS;
+    // a new `computation` is what makes Graphic Walker ask again
+    gw.root.render(gw.React.createElement(gw.Guard, null, gw.React.createElement(gw.Walker, {
+      fields: gw.fields, computation: compute, computationTimeout: 60000, chart: gw.charts, storeRef: gw.store,
+      appearance: "light", i18nLang: "en-US", defaultTab: "visualization"
+    })));
+  }
+
+  // keep the charts for next time, as they are changed
+  var chartTimer;
+  function saveCharts() {
+    if (!gw || !gw.store.current) return;
+    try { localStorage.setItem(chartsKey(), JSON.stringify(gw.store.current.exportCode())); } catch (e) {}
+  }
+  document.addEventListener("edit-graphic-walker", function () { clearTimeout(chartTimer); chartTimer = setTimeout(saveCharts, 300); });
+  window.addEventListener("pagehide", saveCharts);
 
   // ---------- map ----------
   var STATES = null, mapMetric = "volume";
@@ -1487,7 +1603,7 @@
     window.location = "/api/export?" + params().toString();
   });
 
-  var TREE = "__taxonomy", HAS_TAXONOMY = false;
+  var TREE = "__taxonomy", EXPLORE = "__explore", HAS_TAXONOMY = false;
   var VIEWMAP = {};      // view key -> "state" | "metro" | "city" for views that have a map
   function drawModes(views) {
     VIEWMAP = {};
@@ -1496,6 +1612,7 @@
     var lastGroup = "core";
     var all = [{ key: "", label: "Queries", group: "core" }];
     if (HAS_TAXONOMY) all.push({ key: TREE, label: "Taxonomy", group: "core" });
+    all.push({ key: EXPLORE, label: "Explore", group: "core" });
     all.concat(views).forEach(function (v) {
       if ((v.group || "core") !== lastGroup) {          // related views sit together
         var gap = document.createElement("span");
@@ -1511,7 +1628,7 @@
         box.querySelectorAll(".mode").forEach(function (o) { o.setAttribute("aria-pressed", String(o === b)); });
         sort = "volume"; dir = "desc";
         el("headline").innerHTML = "";
-        buildGrid(); load();
+        buildGrid(); load(); explore();
       });
       box.appendChild(b);
     });
@@ -1531,7 +1648,7 @@
     document.title = s.title;
     el("title").textContent = s.title;
     el("hdrCount").textContent = fmtN(s.total) + " queries · DuckDB-backed · all rows queryable";
-    if (!s.views.some(function (v) { return v.key === group; }) && !(group === TREE && HAS_TAXONOMY)) group = "";
+    if (!s.views.some(function (v) { return v.key === group; }) && !(group === TREE && HAS_TAXONOMY) && group !== EXPLORE) group = "";
     el("modes").innerHTML = "";
     drawModes(s.views);
     if (!keepRules) {
@@ -1546,6 +1663,8 @@
     if (grid && gridFor === group && before === JSON.stringify(COLUMNS[group])) grid.refreshInfiniteCache();
     else buildGrid();
     load();
+    CHART_FIELDS = s.chart_fields; dataVersion++;
+    explore();
   }
   fetch("/api/schema").then(function (r) { return r.json(); }).then(function (s) { boot(s, false); });
   el("reload").addEventListener("click", function () {
