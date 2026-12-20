@@ -99,7 +99,8 @@
   .link:hover { text-decoration: underline; }
   .hint { font-size: 12px; color: var(--muted); }
 
-  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .content { flex: 1; display: flex; flex-direction: column; min-width: 0; overflow-y: auto; }
+  .content > * { flex: none; }
 
   .bar {
     display: flex; gap: 22px; align-items: baseline; flex-wrap: wrap;
@@ -149,22 +150,36 @@
   .legend .sw { width: 8px; height: 8px; border-radius: 2px; flex: none; }
   .legend .pc { font-variant-numeric: tabular-nums; color: var(--muted); }
 
-  .tablewrap { flex: 1; overflow: auto; padding: 0 20px 20px; }
-  table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-  thead th {
-    position: sticky; top: 0; z-index: 1; background: var(--plane);
-    text-align: left; font-size: 11px; font-weight: 600; letter-spacing: 0.07em;
-    text-transform: uppercase; color: var(--muted); white-space: nowrap;
-    padding: 12px 12px 8px 0; border-bottom: 1px solid var(--baseline); cursor: pointer;
+  /* the table: AG Grid, dressed as part of this page (colours and type come from :root, see GRID_THEME) */
+  .gridbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 20px 8px; }
+  .gridbar[hidden], .gridbar [hidden] { display: none; }
+  .gridbar input {
+    font: inherit; font-size: 13px; width: 260px; height: 32px; padding: 0 10px; color: var(--ink);
+    border: 1px solid var(--grid); border-radius: 8px; background: var(--surface);
   }
-  thead th:hover { color: var(--ink); }
-  thead th[aria-sort] { color: var(--accent-ink); }
-  thead th[aria-sort="descending"]::after { content: " ↓"; font-size: 9px; }
-  thead th[aria-sort="ascending"]::after { content: " ↑"; font-size: 9px; }
-  th.num, td.num { text-align: right; font-variant-numeric: tabular-nums; }
-  td { padding: 7px 12px 7px 0; border-bottom: 1px solid var(--grid); }
-  tbody tr:hover { background: var(--wash); }
-  td:first-child { min-width: 240px; }
+  .gridbar input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(42,120,214,0.18); }
+  .gridbar .note { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .gridbar .note b { color: var(--ink); }
+  .gridbar .note.on { background: var(--wash); border-radius: 6px; padding: 3px 9px; }
+  .gridbar .push { margin-left: auto; }
+  .content > .tablewrap { flex: 1 0 420px; position: relative; margin: 0 20px 16px; border-top: 1px solid var(--baseline); }
+  .tablewrap[hidden] { display: none; }
+  .tablewrap #grid { position: absolute; inset: 0; }
+  .tablewrap .state { position: absolute; left: 0; right: 0; top: 60px; pointer-events: none; }
+  .ag-header-cell-text { letter-spacing: 0.07em; text-transform: uppercase; }
+  [aria-sort="ascending"] .ag-header-cell-text, [aria-sort="descending"] .ag-header-cell-text { color: var(--accent-ink); }
+  .ag-header-cell.ag-right-aligned-header .ag-header-cell-label { justify-content: flex-end; }
+  .ag-cell.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .ag-cell.dim, .ag-cell .dim { color: var(--muted); }
+  .ag-cell .kd, .ag-cell .flag { line-height: 18px; }
+  .colpanel { width: 290px; max-width: 290px; }
+  .colpanel label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; cursor: pointer; }
+  .colpanel label span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .colpanel .dd-opt { gap: 8px; padding: 4px 9px; cursor: default; }
+  .colpanel .dd-opt:hover { background: var(--wash); }
+  .colpanel .pin { border: none; background: none; font: inherit; font-size: 11.5px; color: var(--muted); cursor: pointer; }
+  .colpanel .pin:hover, .colpanel .pin[aria-pressed="true"] { color: var(--accent-ink); font-weight: 600; }
+  .colpanel .foot { border-top: 1px solid var(--grid); margin-top: 5px; padding: 5px 8px 2px; }
   /* headline: the one thing the current view says */
   /* the view's title: read first, so it is the largest text below the header */
   .headline { margin: 0; padding: 18px 20px 4px; font-size: 19px; line-height: 1.35; letter-spacing: -0.01em;
@@ -243,7 +258,6 @@
   }
   .quick button:hover { border-color: var(--accent); color: var(--accent-ink); }
   .quick button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
-  td.dim { color: var(--muted); }
   .ydtip { cursor: help; border-bottom: 1px dotted currentColor; }
   .copybtn {
     background: none; border: 1px solid var(--line, #ccc); border-radius: 4px;
@@ -329,7 +343,8 @@
   .dd-opt[aria-selected="true"] { font-weight: 600; color: var(--accent-ink); }
   .dd-opt .tick { visibility: hidden; color: var(--accent); }
   .dd-opt[aria-selected="true"] .tick { visibility: visible; }
-  .dd-empty { padding: 10px 9px; color: var(--muted); }
+  .dd-empty, .dd-more { padding: 10px 9px; color: var(--muted); }
+  .dd-more { padding: 6px 9px 4px; font-size: 11.5px; border-top: 1px solid var(--grid); margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -362,9 +377,6 @@
     <div class="bar">
       <span id="summary" style="display:contents"></span>
       <div class="right">
-        <button class="btn" type="button" id="prev">← Prev</button>
-        <span class="s" id="pageInfo">—</span>
-        <button class="btn" type="button" id="next">Next →</button>
         <button class="btn primary" type="button" id="csv">Export CSV</button>
       </div>
     </div>
@@ -381,13 +393,25 @@
     <p class="dists-toggle"><button class="link" type="button" id="distsToggle" aria-expanded="true">Hide breakdown</button></p>
     <div class="dists" id="dists"></div>
     <div class="treebox" id="treebox" hidden></div>
+    <div class="gridbar" id="gridbar">
+      <input type="search" id="search" placeholder="Search this table…" aria-label="Search this table" autocomplete="off">
+      <span class="note" id="rowNote"></span>
+      <button class="link" type="button" id="clearGrid" hidden>Clear table filters</button>
+      <span class="note" id="baseNote" hidden></span>
+      <button class="link" type="button" id="clearBase" hidden>Clear</button>
+      <span class="note" id="copyNote" role="status"></span>
+      <button class="btn push" type="button" id="columns" aria-haspopup="dialog" aria-expanded="false">Columns</button>
+    </div>
     <div class="tablewrap" id="tablewrap">
-      <table><thead id="head"></thead><tbody id="body"></tbody></table>
+      <div id="grid"></div>
       <p class="state" id="state">Loading…</p>
     </div>
   </div>
 </main>
 
+<!-- AG Grid Community (MIT), pinned. The table needs it; the rest of the page works without. -->
+<script src="https://cdn.jsdelivr.net/npm/ag-grid-community@37.0.0/dist/ag-grid-community.min.js"
+        integrity="sha384-TjFdlgSLlNVisE8KLNnNeIkU4s6NcX9nGanDc9DiK6RiB7nnbl539ueTtVDtr8QZ" crossorigin="anonymous"></script>
 <script>
 // Custom dropdowns. The page still builds ordinary <select> elements; this
 // hides each one behind a styled button + popover list and writes the choice
@@ -411,7 +435,9 @@
     var menu = document.createElement("div");
     menu.className = "dd-menu";
     var search = null;
-    if (opts.length > 8) {
+    // a <select data-remote="/api/values?…"> lists only its commonest values; the rest are searched for
+    var remote = sel.dataset.remote;
+    if (opts.length > 8 || remote) {
       search = document.createElement("input");
       search.className = "dd-search"; search.type = "text";
       search.placeholder = "Search…"; search.setAttribute("aria-label", "Search options");
@@ -428,9 +454,12 @@
       shown.forEach(function (n, j) { n.classList.toggle("active", j === active); });
       shown[active].scrollIntoView({ block: "nearest" });
     }
-    function pick(value) {
+    function pick(value, text) {
       closeMenu(true);
+      if (![].some.call(sel.options, function (o) { return o.value === value; })) sel.add(new Option(text, value));
       sel.value = value;
+      btn.querySelector(".dd-label").textContent = text;
+      btn.classList.remove("placeholder");
       sel.dispatchEvent(new Event("change", { bubbles: true }));
     }
     function draw(q) {
@@ -445,13 +474,17 @@
         var tick = document.createElement("span"); tick.className = "tick"; tick.textContent = "✓";
         n.appendChild(t); n.appendChild(tick);
         n.addEventListener("mousemove", function () { setActive(shown.indexOf(n)); });
-        n.addEventListener("click", function () { pick(o.value); });
+        n.addEventListener("click", function () { pick(o.value, o.textContent); });
         list.appendChild(n); shown.push(n);
       });
       if (!shown.length) {
         var e = document.createElement("div");
         e.className = "dd-empty"; e.textContent = "No matches";
         list.appendChild(e);
+      } else if (more) {
+        var m = document.createElement("div");
+        m.className = "dd-more"; m.textContent = "Showing the " + shown.length + " most common. Type to search the rest.";
+        list.appendChild(m);
       }
       var cur = shown.findIndex(function (n) { return n.getAttribute("aria-selected") === "true"; });
       setActive(cur >= 0 ? cur : 0);
@@ -465,7 +498,22 @@
       else if (e.key === "Enter") { e.preventDefault(); if (active >= 0) shown[active].click(); }
       else if (e.key === "Escape" || e.key === "Tab") { e.preventDefault(); closeMenu(true); }
     });
-    if (search) search.addEventListener("input", function () { draw(search.value); });
+    var more = !!remote, asked = 0, timer;
+    if (more) draw("");
+    function ask(q) {
+      var mine = ++asked;
+      fetch(remote + "&q=" + encodeURIComponent(q)).then(function (r) { return r.json(); }).then(function (d) {
+        if (mine !== asked || !open || open.menu !== menu) return;
+        opts = d.values.map(function (v) { return { value: v, textContent: window.niceValue(v) }; });
+        more = d.more;
+        draw("");
+      });
+    }
+    if (search) search.addEventListener("input", function () {
+      if (!remote) { draw(search.value); return; }
+      clearTimeout(timer);
+      timer = setTimeout(function () { ask(search.value); }, 200);
+    });
 
     document.body.appendChild(menu);
     var r = btn.getBoundingClientRect();
@@ -521,9 +569,14 @@
 
 <script>
 // A thin client: fields, views, columns and distributions all come from
-// /api/schema and /api/query. Nothing here knows the project.
+// /api/schema and /api/query. Nothing here knows the project, and nothing here holds
+// more than a few blocks of rows: sorting, filtering and counting are the server's work.
 (function () {
-  var group = "", sort = "volume", dir = "desc", offset = 0, limit = 100, total = 0;
+  var group = "", sort = "volume", dir = "desc";
+  var TITLE = "", COLUMNS = {};          // view key -> its column specs, from the schema
+  // The table's own filters, per view: {model: AG Grid's filter model, search: text}. Those of the Queries
+  // table ("") narrow everything the app shows; those of a grouped view narrow that view's rows only.
+  var tableFilters = {};
   var match = "all", rules = [], FIELDS = [], byKey = {}, nextId = 1;
   var el = function (id) { return document.getElementById(id); };
 
@@ -559,6 +612,7 @@
   var nice = function (v) {
     return (typeof v === "string" && v.indexOf("_") >= 0 && v.indexOf(" ") < 0) ? v.replace(/_/g, " ") : v;
   };
+  window.niceValue = nice;
   function fmt(v, f) {
     if (f === "kd") return v == null ? DASH : '<span class="kd">' + (Math.round(v * 10) / 10) + "</span>";
     if (f === "money") return money(v);
@@ -658,6 +712,7 @@
           });
           var pick = document.createElement("select");
           opt(pick, "", "+ add value");
+          if (f.more) pick.dataset.remote = "/api/values?field=" + encodeURIComponent(f.key);
           (f.values || []).forEach(function (v) {
             if ((r.value || []).indexOf(v) < 0) opt(pick, v, nice(v));
           });
@@ -674,6 +729,8 @@
           sel.className = "val";
           opt(sel, "", "Select value…");
           f.values.forEach(function (v) { opt(sel, v, nice(v), v === r.value); });
+          if (r.value && f.values.indexOf(r.value) < 0) opt(sel, r.value, nice(r.value), true);
+          if (f.more) sel.dataset.remote = "/api/values?field=" + encodeURIComponent(f.key);
           sel.addEventListener("change", function () { r.value = sel.value; apply(); });
           row.appendChild(sel);
         } else {
@@ -742,26 +799,45 @@
     });
   }
 
+  var isView = function () { return group !== "" && group !== TREE; };
+  function tf(key) { return tableFilters[key] || (tableFilters[key] = { model: {}, search: "" }); }
+  function hasTf(key) { return Object.keys(tf(key).model).length > 0 || tf(key).search !== ""; }
+
+  // the state of the page as a query string: every endpoint reads the same one
   function params() {
     var p = new URLSearchParams();
-    var act = activeRules();
+    var act = activeRules(), base = tf("");
     if (act.length) p.set("filters", JSON.stringify({ match: match, rules: act }));
-    if (group && group !== TREE) p.set("group", group);
+    if (Object.keys(base.model).length) p.set("grid", JSON.stringify(base.model));
+    if (base.search) p.set("q", base.search);
+    if (isView()) {
+      var own = tf(group);
+      p.set("group", group);
+      if (Object.keys(own.model).length) p.set("ggrid", JSON.stringify(own.model));
+      if (own.search) p.set("gq", own.search);
+    }
     p.set("sort", sort); p.set("dir", dir);
-    p.set("limit", limit); p.set("offset", offset);
     return p;
   }
 
-  function apply() { offset = 0; load(); }
+  // the rules changed, so every row may have: start the table again from the top
+  function apply() { load(); resetRows(); }
 
-  var seq = 0;
+  var seq = 0, OVERVIEW = null;
+  // everything above the table: the summary, the breakdown, the map or the tree
   function load() {
-    var mine = ++seq;
-    fetch("/api/query?" + params().toString())
+    var mine = ++seq, p = params();
+    p.set("parts", "overview");
+    fetch("/api/query?" + p.toString())
       .then(function (r) { return r.json(); })
-      .then(function (d) { if (mine === seq) { render(d); loadMap(mine); loadTree(mine); } })   // ignore stale responses
-      .catch(function (e) { el("state").hidden = false; el("state").textContent = "Error: " + e.message; });
+      .then(function (d) {
+        if (mine !== seq) return;                       // ignore stale responses
+        OVERVIEW = d;
+        renderOverview(d); drawNotes(); loadMap(mine); loadTree(mine);
+      })
+      .catch(function (e) { say("Error: " + e.message); });
   }
+  function say(text) { el("state").hidden = !text; el("state").textContent = text || ""; }
 
   // ---------- distributions ----------
   // The largest value carries the colour; the rest step back into grays. These values have
@@ -828,56 +904,302 @@
   // ---------- table ----------
   var NUMFMT = { vol: 1, num: 1, kd: 1, money: 1, pct: 1, pct1: 1, num1: 1 };
 
-  function render(d) {
-    total = d.total;
+  function renderOverview(d) {
     drawDists(d.distributions);
     el("summary").innerHTML = d.summary.map(function (s) {
       var v = s.fmt === "kd" ? (s.value == null ? "—" : String(s.value)) : fmt(s.value, s.fmt);
       return '<span class="s"><b>' + v + "</b> " + esc(s.label) + "</span>";
     }).join("");
+    if (!isView()) drawHeadline(d);
+  }
 
-    var idx = {};
-    d.columns.forEach(function (c, i) { idx[c.key] = i; });
-    var show = d.columns.filter(function (c) { return !c.hidden; });
+  var grid = null, gridFor = null;       // the AG Grid in the page, and the view it was built for
+  var barMax = {};                       // largest value of each column drawn with bars, over the whole view
+  var shownRows = null, allRows = null;  // rows in the view with and without the table's own filters
 
-    el("head").innerHTML = "<tr>" + show.map(function (c) {
-      var aria = c.key === sort ? ' aria-sort="' + (dir === "asc" ? "ascending" : "descending") + '"' : "";
-      var extra = (c.key === "query" && !group)
-        ? ' <button type="button" id="copy-kws" class="copybtn" title="Copy all filtered queries to clipboard">⧉</button>'
-        : "";
-      return "<th" + (NUMFMT[c.fmt] ? ' class="num"' : "") + ' data-c="' + esc(c.key) + '"' + aria + ">" +
-             esc(c.label) + extra + "</th>";
-    }).join("") + "</tr>";
+  // One cell: the formatted value, its hover text, and a bar where a grouped view ranks by it.
+  function cellHtml(c, v, row) {
+    var txt = fmt(v, c.fmt), tip = c.tip ? row[c.tip] : null;
+    if (tip && v != null && v !== 0 && v !== "" && v !== false) {
+      txt = '<span class="ydtip" data-yd="' + esc(tip) + '">' + txt + "</span>";
+    }
+    // in aggregate views, volume and low-competition share read as bars down the column
+    if (isView() && c.key === "volume" && v != null && barMax.volume > 0) {
+      txt = '<span class="cellbar">' + txt + '<i><b style="width:' + (v / barMax.volume * 100).toFixed(1) + '%"></b></i></span>';
+    } else if (isView() && c.key === "low_competition_pct" && v != null) {
+      txt = '<span class="cellbar pct">' + txt + '<i><b style="width:' + Math.min(100, v).toFixed(1) + '%"></b></i></span>';
+    }
+    return txt;
+  }
 
-    var colMax = { volume: 0 };
-    if (idx.volume != null) d.rows.forEach(function (r) { colMax.volume = Math.max(colMax.volume, r[idx.volume] || 0); });
-    drawHeadline(d, idx, show);
+  // the Query column's heading carries the copy button
+  function QueryHeader() {}
+  QueryHeader.prototype.init = function (p) {
+    this.gui = document.createElement("span");
+    this.gui.className = "ag-header-cell-text";
+    this.gui.textContent = p.displayName;
+    var b = document.createElement("button");
+    b.type = "button"; b.className = "copybtn"; b.textContent = "⧉"; b.title = COPY_TITLE;
+    b.addEventListener("click", function (e) { e.stopPropagation(); copyQueries(b); });
+    this.gui.appendChild(b);
+  };
+  QueryHeader.prototype.getGui = function () { return this.gui; };
+  QueryHeader.prototype.refresh = function () { return true; };
 
-    el("body").innerHTML = d.rows.map(function (r) {
-      return "<tr>" + show.map(function (c) {
-        var v = r[idx[c.key]], txt = fmt(v, c.fmt);
-        var tip = c.tip ? r[idx[c.tip]] : null;
-        if (tip && v != null && v !== 0 && v !== "" && v !== false) {
-          txt = '<span class="ydtip" data-yd="' + esc(tip) + '">' + txt + "</span>";
+  function columnDefs(specs) {
+    var bars = isView(), first = true;
+    return specs.map(function (c) {
+      var num = !!NUMFMT[c.fmt], flag = c.fmt === "bool" || c.fmt === "flag";
+      var bar = bars && (c.key === "volume" || c.key === "low_competition_pct");
+      var lead = first; first = false;
+      var def = {
+        colId: c.key, field: c.key, headerName: c.label, hide: !c.default,
+        width: Math.max(num ? (bar ? 180 : 84) : (flag ? 70 : (c.id ? 240 : 126)), Math.round(c.label.length * 8.4) + (c.key === sort ? 72 : 50)),
+        cellClass: num ? "num" : (c.fmt === "dim" ? "dim" : ""),
+        headerClass: num ? "ag-right-aligned-header" : "",
+        cellRenderer: function (p) {
+          if (!p.data) return "";
+          var s = document.createElement("span");
+          s.innerHTML = cellHtml(c, p.value, p.data);
+          if (!num && !flag && !c.tip && p.value) s.title = nice(p.value);     // the column may be narrower than the text
+          return s;
+        },
+        filter: num ? "agNumberColumnFilter" : "agTextColumnFilter",
+        filterParams: num ? { inRangeInclusive: true, defaultOption: "greaterThanOrEqual" } : (flag ? { filterOptions: YESNO, maxNumConditions: 1 } : {})
+      };
+      if (lead) { def.flex = 1; def.minWidth = 240; }
+      if (c.key === sort) def.initialSort = dir;
+      if (c.key === "query" && !bars) def.headerComponentParams = { innerHeaderComponent: QueryHeader };
+      return def;
+    });
+  }
+  // the server answers these; the predicates are never called
+  var YESNO = ["empty",
+    { displayKey: "is_true", displayName: "Is true", numberOfInputs: 0, predicate: function () { return true; } },
+    { displayKey: "is_false", displayName: "Is false", numberOfInputs: 0, predicate: function () { return true; } }, "blank"];
+
+  var css = function (name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); };
+  function gridTheme() {
+    return agGrid.themeQuartz.withPart(agGrid.colorSchemeLight).withParams({
+      browserColorScheme: "light", accentColor: css("--accent"),
+      backgroundColor: css("--plane"), foregroundColor: css("--ink"), borderColor: css("--grid"),
+      headerBackgroundColor: css("--plane"), headerTextColor: css("--muted"), headerFontSize: 11, headerFontWeight: 600,
+      rowHoverColor: css("--wash"), selectedRowBackgroundColor: css("--wash"),
+      fontFamily: getComputedStyle(document.body).fontFamily, fontSize: 13.5,
+      rowHeight: 33, headerHeight: 36, cellHorizontalPadding: 9, wrapperBorder: false, wrapperBorderRadius: 0
+    });
+  }
+
+  // The rows come in blocks, each one a query: AG Grid's Infinite Row Model.
+  var BLOCK = 100;
+  function dataSource() {
+    var view = group, first = true;
+    return {
+      getRows: function (q) {
+        if (view !== group) { q.failCallback(); return; }
+        var p = params(), s = q.sortModel[0];
+        p.set(view ? "ggrid" : "grid", JSON.stringify(q.filterModel || {}));
+        p.set("parts", "rows"); p.set("limit", q.endRow - q.startRow); p.set("offset", q.startRow);
+        if (s) { p.set("sort", s.colId); p.set("dir", s.sort); }
+        if (!view) p.set("cols", visibleColumns().join(","));
+        fetch("/api/query?" + p.toString())
+          .then(function (r) { if (!r.ok) throw new Error("the server answered " + r.status); return r.json(); })
+          .then(function (d) {
+            if (view !== group || !grid) return;
+            var keys = d.columns.map(function (c) { return c.key; });
+            barMax = d.max || {};
+            if (q.startRow === 0) {
+              shownRows = d.total; allRows = d.unfiltered == null ? null : d.unfiltered;
+              say(d.total ? "" : "No rows match these filters.");
+              drawNotes();
+              if (view) drawViewHeadline(d);
+            }
+            q.successCallback(d.rows.map(function (r) {
+              var o = {};
+              keys.forEach(function (k, i) { o[k] = r[i]; });
+              return o;
+            }), d.total);
+          })
+          .catch(function (e) { q.failCallback(); say("Error: " + e.message); });
+      }
+    };
+  }
+  function visibleColumns() {
+    return grid.getAllDisplayedColumns().map(function (c) { return c.getColId(); });
+  }
+
+  // how you arranged the columns, per project and view
+  var stateKey = function () { return "qe.columns." + TITLE + "." + (group || "queries"); };
+  function saveColumns() {
+    var st = grid.getColumnState().map(function (c) {
+      return { colId: c.colId, hide: c.hide, width: c.width, flex: c.flex, pinned: c.pinned };
+    });
+    try { localStorage.setItem(stateKey(), JSON.stringify(st)); } catch (e) {}
+  }
+
+  function buildGrid() {
+    if (grid) { grid.destroy(); grid = null; }
+    gridFor = null;
+    if (group === TREE) return;
+    if (!window.agGrid) { say("The table could not load: AG Grid comes from cdn.jsdelivr.net and this browser could not reach it."); return; }
+    var ids = COLUMNS[group].filter(function (c) { return c.id; }).map(function (c) { return c.key; });
+    say("Loading…");
+    shownRows = allRows = null;
+    el("search").value = tf(group).search;
+    var byUser = function (e) { return e.source !== "api" && e.source !== "gridInitializing" && e.source !== "flex" && e.source !== "gridOptionsChanged"; };
+    grid = agGrid.createGrid(el("grid"), {
+      theme: gridTheme(),
+      columnDefs: columnDefs(COLUMNS[group]),
+      defaultColDef: { sortable: true, resizable: true, cellDataType: false, sortingOrder: ["desc", "asc"] },
+      suppressFieldDotNotation: true, suppressMultiSort: true, suppressDragLeaveHidesColumns: true,
+      suppressNoRowsOverlay: true, enableCellTextSelection: true,
+      rowSelection: { mode: "multiRow", checkboxes: false, headerCheckbox: false, enableClickSelection: true },
+      rowModelType: "infinite", cacheBlockSize: BLOCK, maxBlocksInCache: 20, maxConcurrentDatasourceRequests: 2,
+      blockLoadDebounceMillis: 80,             // a drag of the scrollbar asks for where it stops, not for all it passes
+      // the query, or the group, so that selection and scroll survive a refetch
+      getRowId: function (p) { return JSON.stringify(ids.map(function (k) { return p.data[k]; })); },
+      onSortChanged: function (e) {
+        var s = e.api.getColumnState().filter(function (c) { return c.sort; })[0];
+        if (s) { sort = s.colId; dir = s.sort; }
+        if (isView()) el("headline").innerHTML = "";
+      },
+      onFilterChanged: function (e) {
+        if (e.source === "api") return;
+        tf(group).model = e.api.getFilterModel();
+        shownRows = null; drawNotes();
+        load();                                // the grid asks for its own rows
+      },
+      onColumnMoved: function (e) { if (e.finished && byUser(e)) saveColumns(); },
+      onColumnResized: function (e) { if (e.finished && byUser(e)) saveColumns(); },
+      onColumnPinned: function (e) { if (byUser(e)) saveColumns(); }
+    });
+    gridFor = group;
+    var saved = null;
+    try { saved = JSON.parse(localStorage.getItem(stateKey())); } catch (e) {}
+    if (Array.isArray(saved)) grid.applyColumnState({ state: saved, applyOrder: true });
+    if (Object.keys(tf(group).model).length) grid.setFilterModel(tf(group).model);
+    grid.setGridOption("datasource", dataSource());
+  }
+
+  // new rules or a new search: drop the rows held and go back to the top
+  function resetRows() {
+    if (!grid) return;
+    shownRows = null; drawNotes();             // the old count is not this filter's
+    grid.setGridOption("datasource", dataSource());
+    if (grid.getDisplayedRowCount()) grid.ensureIndexVisible(0, "top");
+  }
+
+  // "N of M rows shown", and what still applies from the Queries table when looking at another view
+  function drawNotes() {
+    var own = group !== TREE && hasTf(group), away = group !== "" && hasTf("");
+    var q = OVERVIEW && OVERVIEW.queries, of = group === "" ? (q ? q.of : null) : allRows;
+    el("search").hidden = el("columns").hidden = el("rowNote").hidden = group === TREE;
+    el("gridbar").hidden = group === TREE && !away;
+    el("rowNote").className = "note" + (own ? " on" : "");
+    el("rowNote").innerHTML = shownRows == null ? "" :
+      own && of != null ? "<b>" + fmtN(shownRows) + "</b> of " + fmtN(of) + " rows shown" : fmtN(shownRows) + (shownRows === 1 ? " row" : " rows");
+    el("clearGrid").hidden = !own;
+    el("baseNote").hidden = el("clearBase").hidden = !away;
+    el("baseNote").className = "note on";
+    if (away && q) el("baseNote").innerHTML = "Filtered in the Queries table to <b>" + fmtN(q.shown) + "</b> of " + fmtN(q.of) + " queries";
+  }
+
+  function clearTable(key) {
+    tableFilters[key] = { model: {}, search: "" };
+    if (key === group) {
+      el("search").value = "";
+      if (grid) grid.setFilterModel(null);
+    }
+    load(); resetRows();
+  }
+
+  // Show, hide, pin and reset columns (AG Grid's own chooser is not in the Community edition).
+  function openColumns() {
+    var btn = el("columns"), old = document.getElementById("colpanel");
+    if (old) { old.close(); return; }
+    var box = document.createElement("div");
+    box.id = "colpanel"; box.className = "dd-menu colpanel"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Columns");
+    var find = document.createElement("input");
+    find.className = "dd-search"; find.placeholder = "Find a column…"; find.setAttribute("aria-label", "Find a column");
+    var list = document.createElement("div");
+    list.className = "dd-list";
+    var foot = document.createElement("div");
+    foot.className = "foot";
+    var reset = document.createElement("button");
+    reset.type = "button"; reset.className = "link"; reset.textContent = "Reset columns";
+    foot.appendChild(reset);
+    box.appendChild(find); box.appendChild(list); box.appendChild(foot);
+    function draw() {
+      var q = find.value.trim().toLowerCase(), label = {};
+      COLUMNS[group].forEach(function (c) { label[c.key] = c.label; });
+      list.innerHTML = "";
+      grid.getAllGridColumns().forEach(function (col) {
+        var id = col.getColId();
+        if (q && label[id].toLowerCase().indexOf(q) < 0) return;
+        var row = document.createElement("div"), lab = document.createElement("label"), cb = document.createElement("input");
+        row.className = "dd-opt";
+        cb.type = "checkbox"; cb.checked = col.isVisible();
+        var t = document.createElement("span");
+        t.textContent = label[id]; t.title = label[id];
+        lab.appendChild(cb); lab.appendChild(t); row.appendChild(lab);
+        cb.addEventListener("change", function () {
+          grid.setColumnsVisible([id], cb.checked);
+          saveColumns(); draw();
+          if (cb.checked && !isView()) grid.refreshInfiniteCache();      // its values were not fetched until now
+        });
+        if (col.isVisible()) {
+          var pin = document.createElement("button");
+          pin.type = "button"; pin.className = "pin";
+          pin.textContent = col.isPinned() ? "Unpin" : "Pin";
+          pin.setAttribute("aria-pressed", String(col.isPinned()));
+          pin.addEventListener("click", function () { grid.setColumnsPinned([id], col.isPinned() ? null : "left"); saveColumns(); draw(); });
+          row.appendChild(pin);
         }
-        // in aggregate views, volume and low-competition share read as bars down the column
-        if (group && c.key === "volume" && v != null && colMax.volume > 0) {
-          txt = '<span class="cellbar">' + txt + '<i><b style="width:' + (v / colMax.volume * 100).toFixed(1) + '%"></b></i></span>';
-        } else if (group && c.key === "low_competition_pct" && v != null) {
-          txt = '<span class="cellbar pct">' + txt + '<i><b style="width:' + Math.min(100, v).toFixed(1) + '%"></b></i></span>';
-        }
-        var cls = NUMFMT[c.fmt] ? "num" : (c.fmt === "dim" ? "dim" : "");
-        return "<td" + (cls ? ' class="' + cls + '"' : "") + ">" + txt + "</td>";
-      }).join("") + "</tr>";
-    }).join("");
+        list.appendChild(row);
+      });
+    }
+    draw();
+    find.addEventListener("input", draw);
+    reset.addEventListener("click", function () {
+      try { localStorage.removeItem(stateKey()); } catch (e) {}
+      box.close(); buildGrid();
+    });
+    document.body.appendChild(box);
+    var r = btn.getBoundingClientRect(), below = window.innerHeight - r.bottom - 12;
+    list.style.maxHeight = Math.max(140, Math.min(380, Math.max(below, r.top - 20) - 100)) + "px";
+    box.style.left = Math.max(8, r.right - box.offsetWidth) + "px";
+    box.style.top = (box.offsetHeight > below && r.top > below ? Math.max(8, r.top - box.offsetHeight - 5) : r.bottom + 5) + "px";
+    btn.setAttribute("aria-expanded", "true");
+    find.focus();
+    var away = function (e) { if (!box.contains(e.target) && !btn.contains(e.target)) box.close(); };
+    box.close = function () {
+      box.remove(); btn.setAttribute("aria-expanded", "false");
+      document.removeEventListener("mousedown", away);
+    };
+    document.addEventListener("mousedown", away);
+    box.addEventListener("keydown", function (e) { if (e.key === "Escape") { box.close(); btn.focus(); } });
+  }
 
-    var from = total === 0 ? 0 : offset + 1;
-    var to = Math.min(offset + limit, total);
-    el("pageInfo").textContent = fmtN(from) + "–" + fmtN(to) + " of " + fmtN(total);
-    el("prev").disabled = offset === 0;
-    el("next").disabled = to >= total;
-    el("state").hidden = d.rows.length > 0;
-    if (!d.rows.length) el("state").textContent = "No rows match these filters.";
+  // copy what the filters leave, in the order shown, up to the server's limit
+  var COPY_TITLE = "Copy all filtered queries to clipboard", copyTimer;
+  function copyQueries(btn) {
+    btn.textContent = "…";
+    fetch("/api/queries?" + params().toString())
+      .then(function (r) {
+        return r.text().then(function (text) {
+          return navigator.clipboard.writeText(text).then(function () {
+            var n = Number(r.headers.get("X-Copied-Queries")), all = Number(r.headers.get("X-Total-Queries"));
+            btn.textContent = "✓";
+            el("copyNote").textContent = n < all
+              ? "Copied the first " + fmtN(n) + " of " + fmtN(all) + " queries, the most the clipboard button takes. Export CSV has all of them."
+              : "Copied " + fmtN(n) + (n === 1 ? " query." : " queries.");
+            clearTimeout(copyTimer);
+            copyTimer = setTimeout(function () { el("copyNote").textContent = ""; }, n < all ? 12000 : 4000);
+          });
+        });
+      })
+      .catch(function () { btn.textContent = "✗"; })
+      .then(function () { setTimeout(function () { btn.textContent = "⧉"; }, 1800); });
   }
 
   // the breakdown is detail: one click hides it, and the choice is remembered
@@ -899,21 +1221,23 @@
 
   // ---------- headline ----------
   // One sentence for what the ranking says, when the view is ranked by volume.
-  function drawHeadline(d, idx, show) {
-    var box = el("headline");
+  function drawHeadline(d) {
+    // the query list: say what is on screen, with the number worth noticing in bold
+    var box = el("headline"), sm = {};
     box.innerHTML = "";
-    if (!group || group === TREE) {
-      // the query list: say what is on screen, with the number worth noticing in bold
-      var sm = {};
-      d.summary.forEach(function (x) { sm[x.label] = x.value; });
-      if (sm["queries"] == null) return;
-      var low = sm["low competition"] || 0;
-      box.innerHTML = "<b>" + fmtN(sm["queries"]) + "</b> queries, " + fmtV(sm["searches / mo"]) + " searches a month" +
-        (sm["SERPs fetched"] ? ". <b>" + fmtN(low) + "</b> " + (low === 1 ? "is" : "are") + " low competition (" +
-          fmtN(sm["low-competition clusters"] || 0) + " clusters)." : ".");
-      return;
-    }
-    if (sort !== "volume" || dir !== "desc" || offset !== 0) return;
+    d.summary.forEach(function (x) { sm[x.label] = x.value; });
+    if (sm["queries"] == null) return;
+    var low = sm["low competition"] || 0;
+    box.innerHTML = "<b>" + fmtN(sm["queries"]) + "</b> queries, " + fmtV(sm["searches / mo"]) + " searches a month" +
+      (sm["SERPs fetched"] ? ". <b>" + fmtN(low) + "</b> " + (low === 1 ? "is" : "are") + " low competition (" +
+        fmtN(sm["low-competition clusters"] || 0) + " clusters)." : ".");
+  }
+  // d: the first block of a grouped view
+  function drawViewHeadline(d) {
+    var box = el("headline"), idx = {}, show = d.columns.filter(function (c) { return !c.hidden; });
+    box.innerHTML = "";
+    d.columns.forEach(function (c, i) { idx[c.key] = i; });
+    if (sort !== "volume" || dir !== "desc" || hasTf(group)) return;
     if (idx.share == null || idx.volume == null) return;
     var named = d.rows.filter(function (r) {
       var k = String(r[0] == null ? "" : r[0]);
@@ -937,7 +1261,7 @@
     el("tablewrap").hidden = on;
     document.querySelector(".bar .right").style.visibility = on ? "hidden" : "";
     if (!on) return;
-    var p = params(); p.delete("limit"); p.delete("offset"); p.delete("sort"); p.delete("dir");
+    var p = params();
     fetch("/api/tree?" + p.toString()).then(function (r) { return r.json(); }).then(function (t) {
       if (mine === seq) drawTree(t);
     });
@@ -1035,7 +1359,7 @@
     var kind = VIEWMAP[group];
     el("mapbox").hidden = !kind;
     if (!kind) return;
-    var p = params(); p.delete("limit"); p.delete("offset"); p.delete("sort"); p.delete("dir");
+    var p = params();
     var need = [fetch("/api/map?" + p.toString()).then(function (r) { return r.json(); })];
     if (!STATES) need.push(fetch("/api/states").then(function (r) { return r.json(); }));
     Promise.all(need).then(function (res) {
@@ -1146,39 +1470,21 @@
   el("mAll").addEventListener("click", function () { setMatch("all"); });
   el("mAny").addEventListener("click", function () { setMatch("any"); });
 
-  el("head").addEventListener("click", function (e) {
-    var btn = e.target.closest("#copy-kws");
-    if (btn) {
-      e.stopPropagation();
-      btn.textContent = "…";
-      var p = params(); p.delete("limit"); p.delete("offset"); p.delete("group");
-      fetch("/api/queries?" + p.toString())
-        .then(function (r) { return r.text(); })
-        .then(function (text) {
-          var n = text ? text.split("\n").length : 0;
-          return navigator.clipboard.writeText(text).then(function () {
-            btn.textContent = "✓";
-            btn.title = n.toLocaleString() + " queries copied";
-            setTimeout(function () { btn.textContent = "⧉"; btn.title = "Copy all filtered queries to clipboard"; }, 1800);
-          });
-        })
-        .catch(function () {
-          btn.textContent = "✗";
-          setTimeout(function () { btn.textContent = "⧉"; }, 1800);
-        });
-      return;
-    }
-    var th = e.target.closest("th[data-c]");
-    if (!th) return;
-    var k = th.getAttribute("data-c");
-    if (sort === k) dir = (dir === "desc" ? "asc" : "desc"); else { sort = k; dir = "desc"; }
-    offset = 0; load();
+  var searchTimer;
+  el("search").addEventListener("input", function () {
+    clearTimeout(searchTimer);
+    var key = group;
+    searchTimer = setTimeout(function () {
+      if (key !== group) return;
+      tf(key).search = el("search").value.trim();
+      load(); resetRows();
+    }, 250);
   });
-  el("prev").addEventListener("click", function () { offset = Math.max(0, offset - limit); load(); });
-  el("next").addEventListener("click", function () { offset += limit; load(); });
+  el("clearGrid").addEventListener("click", function () { clearTable(group); });
+  el("clearBase").addEventListener("click", function () { clearTable(""); });
+  el("columns").addEventListener("click", openColumns);
   el("csv").addEventListener("click", function () {
-    var p = params(); p.delete("limit"); p.delete("offset");
-    window.location = "/api/export?" + p.toString();
+    window.location = "/api/export?" + params().toString();
   });
 
   var TREE = "__taxonomy", HAS_TAXONOMY = false;
@@ -1203,8 +1509,9 @@
       b.addEventListener("click", function () {
         group = v.key;
         box.querySelectorAll(".mode").forEach(function (o) { o.setAttribute("aria-pressed", String(o === b)); });
-        sort = "volume"; dir = "desc"; offset = 0;
-        load();
+        sort = "volume"; dir = "desc";
+        el("headline").innerHTML = "";
+        buildGrid(); load();
       });
       box.appendChild(b);
     });
@@ -1212,6 +1519,13 @@
 
   // ---------- boot ----------
   function boot(s, keepRules) {
+    if (!s.columns) {                    // this page is newer than the server that is running
+      say("This server was started before the app was updated. Stop it and run server.py again.");
+      return;
+    }
+    var before = JSON.stringify(COLUMNS[group]);
+    TITLE = s.title; COLUMNS = { "": s.columns };
+    s.views.forEach(function (v) { COLUMNS[v.key] = v.columns; });
     FIELDS = s.fields; byKey = {}; QUICK = s.quick_filters || []; HAS_TAXONOMY = !!s.taxonomy;
     FIELDS.forEach(function (f) { byKey[f.key] = f; });
     document.title = s.title;
@@ -1228,6 +1542,9 @@
       rules = rules.filter(function (r) { return byKey[r.field]; });
     }
     drawRules();
+    // after a reload the same table refetches in place, so the scroll position and selection stay
+    if (grid && gridFor === group && before === JSON.stringify(COLUMNS[group])) grid.refreshInfiniteCache();
+    else buildGrid();
     load();
   }
   fetch("/api/schema").then(function (r) { return r.json(); }).then(function (s) { boot(s, false); });
