@@ -180,7 +180,9 @@ def load() -> None:
     has = lambda col: con.execute(f"SELECT count({col}) FROM rows").fetchone()[0] > 0   # noqa: E731
     lab = [(f["key"], f["label"], f["key"], "enum" if f["type"] == "enum" else "text") for f in label_fields]
     multi = [f for f in label_fields if f["type"] == "multi"]
-    trees = [f for f in label_fields if f.get("tree")]
+    # the taxonomy view draws the first enum label as a tree: category > subcategory > cluster
+    tree_field = next((f for f in label_fields if f.get("tree")), None) or \
+        next((f for f in label_fields if f["type"] == "enum" and not f.get("sub_of")), None)
     # filterable fields: (key, label, sql column, type)
     fields = [("query", "Query", "query", "text")] + lab + [
         ("low_competition", "Low competition", "low_competition", "bool"),
@@ -308,7 +310,8 @@ def load() -> None:
 
     S.clear()
     S.update(
-        view_maps=view_maps, view_groups=view_groups, view_sources=view_sources,
+        view_maps=view_maps, view_groups=view_groups, view_sources=view_sources, tree_field=tree_field,
+        fields_raw=label_fields,
         title=tax.get("title") or f"Query Explorer — {ROOT.parent.name}",
         fields=fields, field_map={k: (col, kind) for k, _, col, kind in fields},
         labels={k: label for k, label, _, _ in fields},
@@ -473,6 +476,7 @@ def get_schema():
             "views": [{"key": k, "label": label, "map": S["view_maps"].get(k), "group": S["view_groups"].get(k)}
                       for k, label, _ in S["views"]],
             "default_rules": S["default_rules"], "quick_filters": S["quick_filters"],
+            "taxonomy": bool(S["tree_field"]),
             "total": con.execute("SELECT count(*) FROM rows").fetchone()[0]}
 
 
@@ -504,6 +508,62 @@ def query(request: Request, limit: int = Query(100, le=1000), offset: int = 0,
     return {"columns": cols, "rows": [list(r) for r in rows], "total": total,
             "summary": [{"label": label, "value": v, "fmt": fmt} for (label, _, fmt), v in zip(S["summary"], srow)],
             "distributions": distributions(where, args)}
+
+
+@app.get("/api/tree")
+def tree(request: Request):
+    """The taxonomy as a tree over the filtered set: category > subcategory > cluster.
+    Every category and subcategory in taxonomy.json is returned, empty ones included."""
+    f = S["tree_field"]
+    if not f:
+        return JSONResponse({"error": "this project has no taxonomy yet"}, status_code=400)
+    k = f["key"]
+    sub = f"{k}_sub" if f.get("tree") else None
+    where, args = build_where(dict(request.query_params))
+    rows = con.execute(f"""
+        SELECT coalesce({k}, ''), {f"coalesce({sub}, '')" if sub else "''"}, coalesce(cluster, query),
+               count(*), coalesce(sum(volume), 0), count(*) FILTER (low_competition), count(low_competition)
+        FROM rows {where} GROUP BY 1, 2, 3""", args).fetchall()
+
+    def blank(name, description=""):
+        return {"name": name, "description": description, "n": 0, "clusters": 0, "volume": 0,
+                "low": 0, "assessed": 0, "items": [], "children": []}
+
+    nodes, index = [], {}
+    for v in f.get("values", []):
+        v = v if isinstance(v, dict) else {"value": v}
+        node = blank(v["value"], v.get("description", ""))
+        for x in v.get("subcategories", []) or []:
+            x = x if isinstance(x, dict) else {"value": x}
+            child = blank(x["value"], x.get("description", ""))
+            node["children"].append(child)
+            index[(v["value"], x["value"])] = child
+        nodes.append(node)
+        index[(v["value"], "")] = node
+    for cat, sb, cluster, n, vol, low, assessed in rows:
+        if (cat, "") not in index:                       # unlabeled, or a value no longer in the taxonomy
+            index[(cat, "")] = blank(cat or "(unlabeled)")
+            nodes.append(index[(cat, "")])
+        top = index[(cat, "")]
+        leaf = index.get((cat, sb))
+        if leaf is None:
+            leaf = blank(sb)
+            top["children"].append(leaf)
+            index[(cat, sb)] = leaf
+        for node in ([top] if leaf is top else [top, leaf]):
+            node["n"] += n
+            node["clusters"] += 1
+            node["volume"] += vol
+            node["low"] += low
+            node["assessed"] += assessed
+        leaf["items"].append({"name": cluster, "n": n, "volume": vol, "low": low})
+    for node in index.values():
+        node["items"].sort(key=lambda i: (-i["volume"], -i["n"], i["name"]))
+        node["more"] = max(0, len(node["items"]) - 25)
+        node["items"] = node["items"][:25]
+    return {"field": k, "sub_field": sub, "label": f["label"],
+            "sub_label": next((x["label"] for x in S["fields_raw"] if x.get("sub_of") == k), "Subcategory"),
+            "total_volume": sum(n["volume"] for n in nodes), "total_n": sum(n["n"] for n in nodes), "nodes": nodes}
 
 
 @app.get("/api/states")

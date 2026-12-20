@@ -208,6 +208,34 @@
   .dists[hidden] { display: none; }
   .mapcap { font-size: 12px; color: var(--muted); margin: 0 0 10px; max-width: 880px; }
 
+  /* taxonomy tree */
+  .treebox { padding: 6px 20px 28px; max-width: 1180px; }
+  .treebox[hidden] { display: none; }
+  .tnode { border-top: 1px solid var(--grid); }
+  .trow { display: grid; grid-template-columns: 22px minmax(220px, 1.1fr) minmax(160px, 1fr) 250px; gap: 12px;
+          align-items: center; padding: 9px 0; }
+  .trow .tw { border: none; background: none; cursor: pointer; color: var(--muted); font-size: 11px; padding: 0; }
+  .trow .tw[disabled] { visibility: hidden; }
+  .trow .nm { font: inherit; background: none; border: none; padding: 0; text-align: left; cursor: pointer; color: var(--ink); }
+  .trow .nm:hover { color: var(--accent-ink); text-decoration: underline; }
+  .trow .desc { display: block; font-size: 12px; color: var(--muted); font-weight: 400; margin-top: 1px; }
+  .trow .tbar { height: 10px; border-radius: 2px; background: var(--grid); overflow: hidden; }
+  .trow .tbar b { display: block; height: 100%; border-radius: 0 4px 4px 0; background: var(--accent); }
+  .trow .st { font-size: 12.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  .trow .st b { color: var(--ink); }
+  .tnode.l1 > .trow .nm { font-size: 16px; font-weight: 700; }
+  .tnode.l2 { margin-left: 34px; }
+  .tnode.l2 > .trow .nm { font-size: 14px; font-weight: 600; }
+  .tnode.l2 > .trow .tbar b { background: #84b9f3; }
+  .tnode.l3 { margin-left: 34px; border-top: none; }
+  .tnode.l3 > .trow { padding: 3px 0; }
+  .tnode.l3 > .trow .nm { font-size: 13px; color: var(--ink-2); }
+  .tnode.l3 > .trow .tbar { height: 6px; }
+  .tnode.l3 > .trow .tbar b { background: #c3c2b7; }
+  .tnode.empty > .trow .nm, .tnode.empty > .trow .st { color: var(--muted); }
+  .tmore { margin: 2px 0 8px 68px; font-size: 12px; color: var(--muted); }
+  .tkids[hidden] { display: none; }
+
   .quick { display: inline-flex; gap: 6px; }
   .quick button {
     font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 5px 12px;
@@ -352,7 +380,8 @@
     </div>
     <p class="dists-toggle"><button class="link" type="button" id="distsToggle" aria-expanded="true">Hide breakdown</button></p>
     <div class="dists" id="dists"></div>
-    <div class="tablewrap">
+    <div class="treebox" id="treebox" hidden></div>
+    <div class="tablewrap" id="tablewrap">
       <table><thead id="head"></thead><tbody id="body"></tbody></table>
       <p class="state" id="state">Loading…</p>
     </div>
@@ -717,7 +746,7 @@
     var p = new URLSearchParams();
     var act = activeRules();
     if (act.length) p.set("filters", JSON.stringify({ match: match, rules: act }));
-    if (group) p.set("group", group);
+    if (group && group !== TREE) p.set("group", group);
     p.set("sort", sort); p.set("dir", dir);
     p.set("limit", limit); p.set("offset", offset);
     return p;
@@ -730,7 +759,7 @@
     var mine = ++seq;
     fetch("/api/query?" + params().toString())
       .then(function (r) { return r.json(); })
-      .then(function (d) { if (mine === seq) { render(d); loadMap(mine); } })   // ignore stale responses
+      .then(function (d) { if (mine === seq) { render(d); loadMap(mine); loadTree(mine); } })   // ignore stale responses
       .catch(function (e) { el("state").hidden = false; el("state").textContent = "Error: " + e.message; });
   }
 
@@ -873,7 +902,7 @@
   function drawHeadline(d, idx, show) {
     var box = el("headline");
     box.innerHTML = "";
-    if (!group) {
+    if (!group || group === TREE) {
       // the query list: say what is on screen, with the number worth noticing in bold
       var sm = {};
       d.summary.forEach(function (x) { sm[x.label] = x.value; });
@@ -898,6 +927,97 @@
                Number(top[idx.share]).toFixed(1) + "%</b> of the volume in this view.";
     if (named.length > 3) html += " The top three hold " + top3.toFixed(0) + "%.";
     box.innerHTML = html;
+  }
+
+  // ---------- taxonomy tree ----------
+  var treeOpen = {};      // which nodes are expanded, kept across filter changes
+  function loadTree(mine) {
+    var on = group === TREE;
+    el("treebox").hidden = !on;
+    el("tablewrap").hidden = on;
+    document.querySelector(".bar .right").style.visibility = on ? "hidden" : "";
+    if (!on) return;
+    var p = params(); p.delete("limit"); p.delete("offset"); p.delete("sort"); p.delete("dir");
+    fetch("/api/tree?" + p.toString()).then(function (r) { return r.json(); }).then(function (t) {
+      if (mine === seq) drawTree(t);
+    });
+  }
+
+  function drawTree(t) {
+    var box = el("treebox");
+    box.innerHTML = "";
+    var max = t.nodes.reduce(function (a, n) { return Math.max(a, n.volume); }, 0) || 1;
+    var stat = function (n) {
+      var low = n.assessed ? " · <b>" + Math.round(n.low / n.assessed * 100) + "%</b> low competition" : "";
+      return "<b>" + fmtV(n.volume) + "</b> searches/mo · " + fmtN(n.clusters) + (n.clusters === 1 ? " cluster" : " clusters") +
+             " · " + fmtN(n.n) + (n.n === 1 ? " query" : " queries") + low;
+    };
+    function row(level, name, desc, pct, statHtml, id, expandable, onPick) {
+      var node = document.createElement("div");
+      node.className = "tnode l" + level;
+      var r = document.createElement("div");
+      r.className = "trow";
+      var tw = document.createElement("button");
+      tw.type = "button"; tw.className = "tw"; tw.disabled = !expandable;
+      tw.textContent = treeOpen[id] ? "▼" : "▶";
+      tw.setAttribute("aria-expanded", String(!!treeOpen[id]));
+      tw.setAttribute("aria-label", "Show what is inside " + name);
+      var nm = document.createElement("button");
+      nm.type = "button"; nm.className = "nm"; nm.title = "Filter to " + name;
+      nm.appendChild(document.createTextNode(name));
+      if (desc) { var d = document.createElement("span"); d.className = "desc"; d.textContent = desc; nm.appendChild(d); }
+      nm.addEventListener("click", onPick);
+      var bar = document.createElement("div");
+      bar.className = "tbar";
+      bar.innerHTML = '<b style="width:' + Math.max(pct, pct > 0 ? 0.6 : 0).toFixed(1) + '%"></b>';
+      var st = document.createElement("div");
+      st.className = "st"; st.innerHTML = statHtml;
+      r.appendChild(tw); r.appendChild(nm); r.appendChild(bar); r.appendChild(st);
+      node.appendChild(r);
+      var kids = document.createElement("div");
+      kids.className = "tkids"; kids.hidden = !treeOpen[id];
+      node.appendChild(kids);
+      tw.addEventListener("click", function () {
+        treeOpen[id] = !treeOpen[id];
+        kids.hidden = !treeOpen[id];
+        tw.textContent = treeOpen[id] ? "▼" : "▶";
+        tw.setAttribute("aria-expanded", String(!!treeOpen[id]));
+      });
+      return { node: node, kids: kids };
+    }
+    function clusters(parent, n) {
+      n.items.forEach(function (c) {
+        var r = row(3, c.name, "", c.volume / max * 100,
+          fmtV(c.volume) + " · " + fmtN(c.n) + (c.n === 1 ? " query" : " queries") + (c.low ? ' · <span class="flag">Low</span>' : ""),
+          "", false, function () { filterTo("cluster", c.name); });
+        parent.appendChild(r.node);
+      });
+      if (n.more) {
+        var m = document.createElement("p");
+        m.className = "tmore"; m.textContent = "+ " + fmtN(n.more) + " more clusters. Click the name above to filter to all of them.";
+        parent.appendChild(m);
+      }
+    }
+    t.nodes.forEach(function (cat) {
+      var id = "c:" + cat.name;
+      if (treeOpen[id] === undefined) treeOpen[id] = cat.children.length > 0;      // subcategories show by default
+      var c = row(1, nice(cat.name), cat.description, cat.volume / max * 100, stat(cat), id,
+        cat.children.length > 0 || cat.items.length > 0, function () { filterTo(t.field, cat.name); });
+      if (!cat.n) c.node.classList.add("empty");
+      cat.children.forEach(function (sub) {
+        var sid = id + "/" + sub.name;
+        var s2 = row(2, nice(sub.name) || "(no subcategory)", sub.description, sub.volume / max * 100, stat(sub), sid,
+          sub.items.length > 0, function () {
+            filterTo(t.field, cat.name);
+            if (t.sub_field && sub.name) filterTo(t.sub_field, sub.name);
+          });
+        if (!sub.n) s2.node.classList.add("empty");
+        clusters(s2.kids, sub);
+        c.kids.appendChild(s2.node);
+      });
+      if (!cat.children.length) clusters(c.kids, cat);
+      box.appendChild(c.node);
+    });
   }
 
   // ---------- map ----------
@@ -1061,13 +1181,16 @@
     window.location = "/api/export?" + p.toString();
   });
 
+  var TREE = "__taxonomy", HAS_TAXONOMY = false;
   var VIEWMAP = {};      // view key -> "state" | "metro" | "city" for views that have a map
   function drawModes(views) {
     VIEWMAP = {};
     views.forEach(function (v) { if (v.map) VIEWMAP[v.key] = v.map; });
     var box = el("modes");
     var lastGroup = "core";
-    [{ key: "", label: "Queries", group: "core" }].concat(views).forEach(function (v) {
+    var all = [{ key: "", label: "Queries", group: "core" }];
+    if (HAS_TAXONOMY) all.push({ key: TREE, label: "Taxonomy", group: "core" });
+    all.concat(views).forEach(function (v) {
       if ((v.group || "core") !== lastGroup) {          // related views sit together
         var gap = document.createElement("span");
         gap.className = "gap";
@@ -1089,12 +1212,12 @@
 
   // ---------- boot ----------
   function boot(s, keepRules) {
-    FIELDS = s.fields; byKey = {}; QUICK = s.quick_filters || [];
+    FIELDS = s.fields; byKey = {}; QUICK = s.quick_filters || []; HAS_TAXONOMY = !!s.taxonomy;
     FIELDS.forEach(function (f) { byKey[f.key] = f; });
     document.title = s.title;
     el("title").textContent = s.title;
     el("hdrCount").textContent = fmtN(s.total) + " queries · DuckDB-backed · all rows queryable";
-    if (!s.views.some(function (v) { return v.key === group; })) group = "";
+    if (!s.views.some(function (v) { return v.key === group; }) && !(group === TREE && HAS_TAXONOMY)) group = "";
     el("modes").innerHTML = "";
     drawModes(s.views);
     if (!keepRules) {

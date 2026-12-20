@@ -1016,7 +1016,8 @@ def cmd_taxonomy(p: Project, args) -> None:
     if args.action == "check":
         t = p.taxonomy()
         print(f"taxonomy ok: {len(t['fields'])} fields — " + ", ".join(
-            f"{f['key']} ({len(f.get('values', []))} values)" if f["type"] == "enum" else f"{f['key']} (text)"
+f"{f['key']} ({len(f['values'])} values" + (", several per query" if f["type"] == "multi" else "")
+            + (", with subcategories" if is_tree(f) else "") + ")" if f["type"] != "text" else f"{f['key']} (text)"
             for f in t["fields"]))
         return
     # sample: spread across clusters so the proposal sees the whole space

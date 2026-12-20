@@ -91,7 +91,7 @@ Do not label what the data already answers. Who ranks comes from the stored resu
 
 - 3 to 12 top-level categories, and no more than two levels unless a subcategory is itself too crowded to scan.
 - Mutually exclusive. If a query could sit in two categories, the categories overlap: redraw them, or make the overlapping idea a facet.
-- Split a category only when it is too crowded to scan (roughly 10 to 50 queries or clusters). No subcategory for one or two items.
+- Split a category when it holds distinct things, and a crowded one (roughly 10 to 50 clusters and up) is the usual sign. Accuracy outranks balance: a thin subcategory is fine when the distinction is real, and so is a large one that is a single thing. Never merge a real distinction away to even the tree out, and never invent one to fill it.
 - Names of one to three everyday words, the ones searchers use, not internal jargon.
 - No "Other" or "Miscellaneous". If queries do not fit, either a category is missing or those queries should be cut.
 - Every category and subcategory carries a one-sentence rule: what belongs in it and what does not. That sentence is what makes two labelers agree.
@@ -126,7 +126,7 @@ Do not label what the data already answers. Who ranks comes from the stored resu
 
 A category with `subcategories` makes the field a tree; the subcategory is stored as `<key>_sub`. `"type": "multi"` takes a list per query. `"type": "text"` is free text. `views` adds cross-tab views to the app.
 
-After labeling, check the tree against its own rules: `qe.py status` and the app's category view show the counts. Merge a subcategory that came out with a handful of queries; split one that swallowed half the set.
+After labeling, look at the tree in the app's **Taxonomy** view. Report the counts as they are. Propose a change only where the labels show a category is wrong: queries that did not fit anywhere, or one category holding two different things.
 
 The place a query names is extracted on every project without being in the taxonomy.
 
@@ -162,7 +162,7 @@ These are read off queries and SERPs, not heard from users. Say so when reportin
 uv run <skill-dir>/scripts/server.py        # http://127.0.0.1:8095
 ```
 
-Run it in the background and give the user the URL. It has a view per label (a tree also gets a category › subcategory view, a multi-value label a view that counts a query under each value it carries), plus clusters, metros and sources; a **Ranking sites** view of who holds page 1 across whatever is filtered, with each site's average position and age; a **Role** column and a **Primary queries only** button; **Motivations**, **Nudges** and **Frictions** views that stack rank each by monthly search volume, with its share of the market, and a **Topics** view with all three side by side; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. Views whose rows are places (states, metros, cities) open with a map: states shaded by the chosen measure, metros and cities as circles sized by it; clicking a place filters to it. Ranked views open with a one-sentence headline and bars in the volume column. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
+Run it in the background and give the user the URL. It has a view per label (a tree also gets a category › subcategory view, a multi-value label a view that counts a query under each value it carries), plus clusters, metros and sources; a **Taxonomy** view that draws the tree (category, subcategory, then the clusters inside, each with its rule, a bar for search volume and its low-competition share; empty categories stay visible); a **Ranking sites** view of who holds page 1 across whatever is filtered, with each site's average position and age; a **Role** column and a **Primary queries only** button; **Motivations**, **Nudges** and **Frictions** views that stack rank each by monthly search volume, with its share of the market, and a **Topics** view with all three side by side; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. Views whose rows are places (states, metros, cities) open with a map: states shaded by the chosen measure, metros and cities as circles sized by it; clicking a place filters to it. Ranked views open with a one-sentence headline and bars in the volume column. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
 
 ## Output
 
