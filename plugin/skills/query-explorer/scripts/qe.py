@@ -29,7 +29,7 @@ Commands, in pipeline order:
     taxonomy                  sample for proposing labels / validate taxonomy.json
     label                     plan, export batches, import results
     geo                       map the place each query names to city / county / metro / population
-    needs                     map each topic to a nudge, a motivation and a friction, for stack ranking
+    needs                     map each cluster to a nudge, a motivation, a friction and a task, for stack ranking
     status                    where the project stands
 
 No command knows anything about a niche. Project knowledge lives in taxonomy.json.
@@ -130,8 +130,8 @@ CREATE TABLE IF NOT EXISTS geo (
     geo_match VARCHAR,       -- name_state | unique_name | county | state | largest_same_name | largest_same_county
     location_class VARCHAR   -- national | us_matched | us_region | foreign | unresolved
 );
-CREATE TABLE IF NOT EXISTS needs (          -- one row per topic: why people search it
-    topic VARCHAR PRIMARY KEY, nudge VARCHAR, motivation VARCHAR, friction VARCHAR
+CREATE TABLE IF NOT EXISTS needs (          -- one row per cluster: why people search it; each column holds 'a | b'
+    cluster VARCHAR PRIMARY KEY, nudge VARCHAR, motivation VARCHAR, friction VARCHAR, task VARCHAR
 );
 CREATE TABLE IF NOT EXISTS meta (key VARCHAR PRIMARY KEY, value VARCHAR);
 """
@@ -150,8 +150,19 @@ class Project:
         if not self.db_path.parent.exists():
             sys.exit(f"{self.root} is not a Query Explorer project — run: qe.py init")
         con = duckdb.connect(str(self.db_path))
+        # projects made when the needs table was keyed by "topic": rebuild it keyed by cluster
+        old_cols = [r[0] for r in con.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'needs'").fetchall()]
+        old_needs = []
+        if "topic" in old_cols:
+            task = "task" if "task" in old_cols else "NULL"
+            old_needs = con.execute(f"SELECT topic, nudge, motivation, friction, {task} FROM needs").fetchall()
+            con.execute("DROP TABLE needs")
         con.execute(SCHEMA)
+        if old_needs:
+            con.executemany("INSERT INTO needs (cluster, nudge, motivation, friction, task) VALUES (?, ?, ?, ?, ?)", old_needs)
         con.execute("ALTER TABLE serp_extras ADD COLUMN IF NOT EXISTS ai_sources VARCHAR")   # cited domains
+        con.execute("ALTER TABLE needs ADD COLUMN IF NOT EXISTS task VARCHAR")   # projects made before tasks
         return con
 
     def taxonomy(self) -> dict:
@@ -932,7 +943,7 @@ RESERVED = {"query", "status", "cut_reason", "volume", "cpc", "difficulty", "sou
             "low_competition_domains", "cluster_low_competition", "serp",
             "place", "place_state", "city", "state", "county", "metro", "city_population",
             "metro_population", "geo_match", "location_class",
-            "topic", "nudge", "motivation", "friction", "role", "site"}
+            "nudge", "motivation", "friction", "task", "role", "site"}
 
 # Labeled on every project, whatever the taxonomy says: the model only copies out
 # the place as written; `qe.py geo` does all the matching against reference data.
@@ -975,6 +986,11 @@ def digest_sql(where: str) -> str:
     """
 
 
+# The AI Overview is passed whole: its caveats and later sections are where frictions and the split
+# between different readers show. The cap only guards against a runaway payload.
+AI_OVERVIEW_CHARS = 12000
+
+
 def serp_block(features, top, paa, related, local_pack, ai_overview, ai_sources=None, has_aio=False) -> dict:
     """The SERP as the model reads it. Shared by the label and user-needs passes."""
     d = {}
@@ -983,7 +999,7 @@ def serp_block(features, top, paa, related, local_pack, ai_overview, ai_sources=
     if top:
         d["top_results"] = [f"{t['d']} — {t['t']}" + (f" :: {t['s'][:140]}" if t.get("s") else "") for t in top]
     if ai_overview:
-        d["ai_overview"] = ai_overview[:1800]
+        d["ai_overview"] = ai_overview[:AI_OVERVIEW_CHARS]
         if ai_sources:
             d["ai_overview_sources"] = json.loads(ai_sources)
     elif has_aio:
@@ -1262,7 +1278,9 @@ def cmd_geo(p: Project, args) -> None:
         hit, how, cls = None, None, "national"
         key = norm_place(raw) if raw else ""
         key = PLACE_ALIASES.get(key, key)
-        if key in STATE_NAMES and not st:                       # the place *is* a state
+        # the place *is* a state: named alone, or with its own code and no city of that name in it
+        if key in STATE_NAMES and (not st or (st == STATE_NAMES[key]
+                                              and not any(o["state"] == st for o in cities.get(key, [])))):
             st, key = STATE_NAMES[key], ""
         if key.endswith(" county") and key[:-7] in counties:
             opts = counties[key[:-7]]
@@ -1312,19 +1330,35 @@ def cmd_geo(p: Project, args) -> None:
 
 
 # ---------------------------------------------------------------------------
-# User needs: topic -> intrinsic nudge, motivation, friction
+# User needs: cluster -> intrinsic nudge, motivation, friction, task
 # ---------------------------------------------------------------------------
 
-NEED_KINDS = ("nudge", "motivation", "friction")
-CANON_KEYS = {"nudge": "nudges", "motivation": "motivations", "friction": "frictions"}
+NEED_KINDS = ("nudge", "motivation", "friction", "task")
+CANON_KEYS = {"nudge": "nudges", "motivation": "motivations", "friction": "frictions", "task": "tasks"}
+# A cluster can carry several statements of one kind; they are stored in one column, most-served first.
+NEED_SEP = " | "
 
 USER_RESEARCH_SKILL = Path(__file__).resolve().parents[2] / "user-research" / "SKILL.md"
 # How to phrase each statement here. The meanings themselves are not written in this file.
 NEEDS_PHRASING = """\
 Write each statement the way the searcher would say it:
 - a motivation in the first person: "I want to get a gift for someone who just got engaged and need inspiration."
-- a nudge as the situation that makes them search now: "Someone in my personal life just got engaged."
+- a nudge as the realisation, habit or self-set rule that makes them search now, not the outside event
+  before it: "I have just realised the engagement party is this weekend."
 - a friction in the first person: "I don't know whether my claim is too small to be worth a lawyer."
+- a task in the first person, as the action, with the subject left out: "I want ideas to choose from."
+"""
+# The task is this skill's own term; the other three are defined in the user-research skill.
+TASK_DEFINITION = """\
+### Task
+
+The thing the person wants to do with this search: get a template, compare options, find someone to hire,
+learn what something is, find out what it costs, work out a number. The motivation is the outcome they are
+after in their life; the task is the action they are taking towards it right now. One motivation is reached
+through several tasks. Word a task as the action with the subject left out ("I want to find out what it
+costs", not "I want to find out what a plumber costs"), so the same task can be counted across every
+category it appears in; the subject is already in the taxonomy. Read it from what the ranking pages are
+and let the reader do, not from the wording alone.
 """
 
 
@@ -1341,41 +1375,28 @@ def needs_definitions() -> str:
         if not m or not m.group(1).strip():
             sys.exit(f"could not find the '### {heading}' definition in {USER_RESEARCH_SKILL}")
         out.append(f"### {heading}\n\n{m.group(1).strip()}")
-    return "\n\n".join(out) + "\n"
+    return "\n\n".join(out) + "\n\n" + TASK_DEFINITION
 
 
-def topic_sql(by: str) -> str:
-    """SQL expression for a query's topic, given what topics are built from."""
-    if by == "cluster":
-        return "coalesce(c.cluster, q.query)"
-    return f"(SELECT l.value FROM labels l WHERE l.query = q.query AND l.field = '{by}')"
+# A query that was never clustered stands as a cluster of one.
+CLUSTER_SQL = "coalesce(c.cluster, q.query)"
 
 
-def needs_by(p: Project, con, requested: str | None) -> str:
-    by = requested or (con.execute("SELECT value FROM meta WHERE key = 'needs_by'").fetchone() or ["cluster"])[0]
-    if by != "cluster":
-        keys = [f["key"] for f in p.taxonomy()["fields"]]
-        if by not in keys:
-            sys.exit(f"--by must be 'cluster' or a taxonomy field ({', '.join(keys)})")
-    con.execute("INSERT OR REPLACE INTO meta VALUES ('needs_by', ?)", [by])
-    return by
-
-
-def topic_rows(con, by: str, where: str = "true") -> list:
+def cluster_rows(con, where: str = "true") -> list:
     return con.execute(f"""
         WITH t AS (
-            SELECT {topic_sql(by)} AS topic, q.query, q.volume
+            SELECT {CLUSTER_SQL} AS cluster, q.query, q.volume
             FROM queries q LEFT JOIN clusters c USING (query) WHERE q.status = 'active')
-        SELECT t.topic, count(*) AS n, coalesce(sum(t.volume), 0) AS volume,
+        SELECT t.cluster, count(*) AS n, coalesce(sum(t.volume), 0) AS volume,
                (list(t.query ORDER BY t.volume DESC NULLS LAST, t.query))[1:8] AS examples,
                arg_max(t.query, coalesce(t.volume, 0)) AS head
-        FROM t WHERE t.topic IS NOT NULL AND {where}
+        FROM t WHERE {where}
         GROUP BY 1 ORDER BY volume DESC, n DESC, 1""").fetchall()
 
 
-def topic_digest(con, r) -> dict:
-    """A topic with the SERP of its top query — what Google shows for the head of the cluster."""
-    d = {"topic": r[0], "queries": r[1], "volume": r[2], "examples": r[3]}
+def cluster_digest(con, r) -> dict:
+    """A cluster with the SERP of its top query — what Google shows for the head of the cluster."""
+    d = {"cluster": r[0], "queries": r[1], "volume": r[2], "examples": r[3]}
     serp = con.execute("""
         SELECT s.features,
                (SELECT list({'d': o.domain, 't': o.title, 's': o.snippet} ORDER BY o.position)
@@ -1398,6 +1419,8 @@ def load_canon(p: Project) -> dict:
         vals = [str(v).strip() for v in canon.get(key, []) if str(v).strip()]
         if len(set(vals)) != len(vals):
             sys.exit(f"needs/canon.json: duplicate statements in {key}")
+        if any(NEED_SEP.strip() in v for v in vals):
+            sys.exit(f"needs/canon.json: a statement in {key} contains '|', which separates statements")
         out[kind] = vals
     if not out["motivation"]:
         sys.exit("needs/canon.json needs at least one motivation")
@@ -1408,13 +1431,13 @@ def needs_prompt(p: Project, canon: dict) -> str:
     ctx = ""
     if p.taxonomy_path.exists():
         ctx = (json.loads(p.taxonomy_path.read_text()).get("context") or "").strip()
-    lines = ["# Mapping topics to user needs", ""]
+    lines = ["# Mapping clusters to user needs", ""]
     if ctx:
         lines += [ctx, ""]
-    lines += ["Each input line is one topic: a group of search queries that belong together, with how many",
+    lines += ["Each input line is one cluster: a group of search queries that share ranking pages, with how many",
               "queries it holds, their combined monthly search volume, example queries and the SERP of its",
               "top query (`serp_of`): the top results with their snippets, the AI Overview, the",
-              "People-also-ask questions, related searches and local pack. For each topic say why people",
+              "People-also-ask questions, related searches and local pack. For each cluster say why people",
               "search it. Read the SERP first: the pages Google ranks and the questions people ask next show",
               "what the searcher is after and what is in their way, more reliably than the wording does.", "",
               "When `ai_overview` is present, always read it: it is Google's own answer, and what it explains,",
@@ -1424,61 +1447,199 @@ def needs_prompt(p: Project, canon: dict) -> str:
               "and what that person wants to see. The motivation is what those pages promise to deliver; a",
               "friction shows up as what they reassure about or explain (cost, whether it is worth it, how to",
               "start) and in the People-also-ask questions; a nudge shows up as the situation the titles and",
-              "questions assume the reader is already in. Choose statements the results page would back up.", "",
-              "## Definitions (from the user-research skill)", "",
+              "questions assume the reader is already in; the task is what the ranking pages are and let the",
+              "reader do or get (a template, a list of providers, an explanation, a calculator). Choose",
+              "statements the results page would back up.", "",
+              "## Definitions (motivation, intrinsic nudge and friction are from the user-research skill)", "",
               needs_definitions(), NEEDS_PHRASING,
-              "These are read off the queries and the results, not heard from users: pick what the wording",
-              "and the ranking pages show, and use null when a topic shows no nudge or no friction. Most",
-              "topics show no friction. Do not invent one.", "",
-              "Choose every value from the lists below, copied exactly, or null. Topics that share a need",
-              "must get the same statement — that is what lets them be added up.", ""]
+              "These are read off the queries and the results, not heard from users.", "",
+              "One search is rarely one need. Google ranks different kinds of pages and divides its AI Overview",
+              "between different readers because several motivations, frictions, nudges and tasks sit behind the",
+              "same query. So each kind is a list: give every statement the results page clearly serves, the one",
+              "most of the page is given to first. Do not pad it: a statement belongs only if a ranking page, a",
+              "section of the AI Overview or a People-also-ask question shows it. Use an empty list when the",
+              "page shows none; many clusters show no friction or no nudge. Do not invent one.", "",
+              "How many is your call, made from the query. A specific query (several words, a named situation,",
+              "place or document) usually has one to four statements of a kind, and more than four there is a",
+              "sign of padding. A short, broad query (one or two words, a bare topic) can have many more people",
+              "behind it, and its results page will show that; give it as many as the page really serves.", "",
+              "Choose every statement from the lists below, copied exactly. Clusters that share a need must get",
+              "the same statement — that is what lets them be added up.", ""]
     for kind in NEED_KINDS:
         lines.append(f"## {CANON_KEYS[kind].capitalize()}")
-        lines += [f"- {v}" for v in canon[kind]] or ["(none defined — use null)"]
+        lines += [f"- {v}" for v in canon[kind]] or ["(none defined — use an empty list)"]
         lines.append("")
-    lines += ["## Output", "", "One JSON object per topic, one per line (JSONL), nothing else:", "",
-              '`{"topic": "<echoed exactly>", "nudge": … , "motivation": … , "friction": …}`', "",
-              "If no listed motivation fits a topic, use null and it will be reported, so the list can be extended."]
+    lines += ["## Output", "", "One JSON object per cluster, one per line (JSONL), nothing else:", "",
+              '`{"cluster": "<echoed exactly>", "nudge": [ … ], "motivation": [ … ], "friction": [ … ], "task": [ … ]}`', "",
+              "If no listed motivation or task fits a cluster, use an empty list and it will be reported, so the lists can be extended."]
     return "\n".join(lines) + "\n"
+
+
+def audit_brief(p: Project, canon: dict) -> str:
+    ctx = ""
+    if p.taxonomy_path.exists():
+        ctx = (json.loads(p.taxonomy_path.read_text()).get("context") or "").strip()
+    lines = ["# Checking the draft user-need lists against Google's AI Overviews", ""]
+    if ctx:
+        lines += [ctx, ""]
+    lines += [
+        "Each line of your batch file is one cluster (search queries that share ranking pages) with its monthly",
+        "search volume, example queries and the full text of Google's AI Overview for its top query. An AI",
+        "Overview is Google's own answer: what it explains, what it warns about, the steps and options it lists,",
+        "and the different readers or situations it splits its answer between show how Google understands the",
+        "query, what the searcher wants and what is in their way. Read every overview in full.", "",
+        "## Definitions (motivation, intrinsic nudge and friction are from the user-research skill)", "",
+        needs_definitions(), "## The draft lists", ""]
+    for kind in NEED_KINDS:
+        lines.append(f"### {CANON_KEYS[kind].capitalize()}")
+        lines += [f"- {v}" for v in canon[kind]] or ["(none drafted yet)"]
+        lines.append("")
+    lines += [
+        "## Output", "", "Write one JSON file, `needs/audit/done/<batch name>.json`, shaped:", "", "```",
+        '{"supported": [{"kind": "motivation|friction|nudge|task", "statement": "<copied exactly from the lists>",',
+        '                "clusters": ["<cluster>", …], "best_quote": "<verbatim, at most 220 characters>",',
+        '                "quote_cluster": "<the cluster the quote is from>"}],',
+        ' "missing":   [{"kind": "…", "proposed_statement": "<first person, the searcher\'s words>",',
+        '                "clusters": ["…"], "best_quote": "<verbatim>", "quote_cluster": "…",',
+        '                "why_not_covered": "<one sentence>"}],',
+        ' "splits":    [{"cluster": "…", "what": "<the readers, situations or tasks the overview divides its answer between>"}],',
+        ' "weak":      [{"kind": "…", "statement": "<a listed statement>", "note": "<one sentence>"}]}',
+        "```", "",
+        "- A quote is copied character for character from `ai_overview`. It is checked against the stored text,",
+        "  and an entry whose quote is not found is thrown out.",
+        "- `supported`: a listed statement an overview clearly shows. One entry per statement, with every",
+        "  cluster in the batch that shows it.",
+        "- `missing`: something an overview clearly shows that no listed statement of that kind covers. Merge",
+        "  near-duplicates. Hold to the definitions: a motivation is a stable outcome, not a task; a nudge is a",
+        "  realisation, habit or self-set rule, not an outside event; a friction is something in the way. Caveats,",
+        "  warnings, 'it depends', deadlines and eligibility conditions are where frictions show. A task has no",
+        "  subject in it.",
+        "- `splits`: only overviews that plainly address two or more different readers, situations or tasks.",
+        "- `weak`: a listed statement the overviews contradict or show to be worded wrongly. Lack of support is",
+        "  not weakness.",
+        "- Describe what the overview shows. Do not say what a site should build."]
+    return "\n".join(lines) + "\n"
+
+
+def squash(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip().lower()
+
+
+def cmd_needs_audit(p: Project, con, args, canon: dict) -> None:
+    """Batches of the biggest clusters with their full AI Overview, for checking the draft lists."""
+    adir = p.root / "needs" / "audit"
+    todo, done = adir / "todo", adir / "done"
+    for d in (todo, done):
+        d.mkdir(parents=True, exist_ok=True)
+    for f in list(todo.glob("batch-*.jsonl")) + list(done.glob("*.json")):
+        f.unlink()
+    rows = []
+    for r in cluster_rows(con)[: args.n]:
+        text = con.execute("SELECT ai_overview FROM serp_extras WHERE query = ?", [r[4]]).fetchone()
+        if text and text[0]:
+            rows.append({"cluster": r[0], "queries": r[1], "volume": r[2], "examples": r[3],
+                         "overview_of": r[4], "ai_overview": text[0]})
+    if not rows:
+        (p.root / "needs" / "evidence.json").write_text(json.dumps({"overviews": 0}) + "\n")
+        print("none of the biggest clusters has AI Overview text; nothing to check (evidence.json says so)")
+        return
+    size = 25
+    for i in range(0, len(rows), size):
+        with open(todo / f"batch-{i // size + 1:04d}.jsonl", "w") as fh:
+            fh.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in rows[i:i + size])
+    (p.root / "needs" / "AUDIT.md").write_text(audit_brief(p, canon))
+    print(f"{len(rows)} clusters with an AI Overview (of the {args.n} biggest) -> {-(-len(rows) // size)} batches in {todo}")
+    print(f"instructions: {p.root / 'needs' / 'AUDIT.md'}\nwrite each result to {done}/<batch name>.json, then: qe.py needs evidence")
+
+
+def cmd_needs_evidence(p: Project, con, canon: dict) -> None:
+    """Merge the audit results, keeping only entries whose quote is really in the stored overview."""
+    adir = p.root / "needs" / "audit"
+    files = sorted((adir / "done").glob("*.json"))
+    if not files:
+        sys.exit(f"no results in {adir / 'done'} — run: qe.py needs audit")
+    texts = {}
+    for f in (adir / "todo").glob("batch-*.jsonl"):
+        for line in f.read_text().splitlines():
+            x = json.loads(line)
+            texts[x["cluster"]] = squash(x["ai_overview"])
+    supported, missing, splits, weak, thrown = {}, [], [], [], 0
+    for f in files:
+        data = json.loads(f.read_text())
+        for e in data.get("supported", []) + data.get("missing", []):
+            is_missing = "proposed_statement" in e
+            quote_ok = squash(e.get("best_quote", "")) and squash(e["best_quote"]) in texts.get(e.get("quote_cluster"), "")
+            kind = e.get("kind")
+            if not quote_ok or kind not in NEED_KINDS or (not is_missing and e.get("statement") not in canon[kind]):
+                thrown += 1
+                continue
+            clusters = [c for c in e.get("clusters", []) if c in texts]
+            if is_missing:
+                missing.append({**e, "clusters": clusters})
+            else:
+                s = supported.setdefault((kind, e["statement"]), {"kind": kind, "statement": e["statement"],
+                                                                 "clusters": [], "quotes": []})
+                s["clusters"] = sorted(set(s["clusters"]) | set(clusters))
+                s["quotes"].append({"quote": e["best_quote"], "cluster": e["quote_cluster"]})
+        splits += [x for x in data.get("splits", []) if x.get("cluster") in texts]
+        weak += data.get("weak", [])
+    unsupported = [{"kind": k, "statement": v} for k in NEED_KINDS for v in canon[k] if (k, v) not in supported]
+    out = {"overviews": len(texts), "supported": list(supported.values()), "unsupported": unsupported,
+           "missing": missing, "splits": splits, "weak": weak, "thrown_out": thrown}
+    (p.root / "needs" / "evidence.json").write_text(json.dumps(out, indent=1, ensure_ascii=False) + "\n")
+    print(f"{len(texts)} AI Overviews read; {len(supported)} listed statements supported, {len(unsupported)} not; "
+          f"{len(missing)} proposed additions; {len(splits)} overviews split between readers; {len(weak)} flagged weak; "
+          f"{thrown} entries thrown out (quote not found, or statement not in the lists)")
+    for u in unsupported:
+        print(f"  no overview shows this {u['kind']}: {u['statement']}")
+    print(f"written: {p.root / 'needs' / 'evidence.json'} — revise needs/canon.json with the user from it")
 
 
 def cmd_needs(p: Project, args) -> None:
     con = p.connect()
-    by = needs_by(p, con, args.by)
     ndir = p.root / "needs"
 
-    if args.action == "sample":                      # the biggest topics, for drafting canon.json
-        rows = topic_rows(con, by)
-        print(f"# {len(rows)} topics (by {by}); the top {min(args.n, len(rows))} by volume:", file=sys.stderr)
+    if args.action == "sample":                      # the biggest clusters, for drafting canon.json
+        rows = cluster_rows(con)
+        print(f"# {len(rows)} clusters; the top {min(args.n, len(rows))} by volume:", file=sys.stderr)
         for r in rows[: args.n]:
-            print(json.dumps(topic_digest(con, r), ensure_ascii=False))
+            print(json.dumps(cluster_digest(con, r), ensure_ascii=False))
         return
 
     canon = load_canon(p)
     if args.action == "check":
         print("canon ok: " + ", ".join(f"{len(canon[k])} {CANON_KEYS[k]}" for k in NEED_KINDS))
         return
+    if args.action == "audit":
+        return cmd_needs_audit(p, con, args, canon)
+    if args.action == "evidence":
+        return cmd_needs_evidence(p, con, canon)
 
     if args.action == "export":
         require_serps(con, args, "the user-needs mapping")
+        if not (ndir / "evidence.json").exists() and not args.without_audit:
+            sys.exit("the lists have not been checked against the AI Overviews — run: qe.py needs audit, "
+                     "then qe.py needs evidence (or pass --without-audit and tell the user it was skipped)")
         todo, done = ndir / "todo", ndir / "done"
         for d in (todo, done):
             d.mkdir(parents=True, exist_ok=True)
         for f in todo.glob("batch-*.jsonl"):
             f.unlink()
-        rows = topic_rows(con, by, "t.topic NOT IN (SELECT topic FROM needs)")
+        # a cluster mapped before the project had tasks is exported again, so it gets one
+        redo = " AND task IS NOT NULL" if canon["task"] else ""
+        rows = cluster_rows(con, f"t.cluster NOT IN (SELECT cluster FROM needs WHERE true{redo})")
         for i in range(0, len(rows), args.size):
             with open(todo / f"batch-{i // args.size + 1:04d}.jsonl", "w") as fh:
                 for r in rows[i:i + args.size]:
-                    fh.write(json.dumps(topic_digest(con, r), ensure_ascii=False) + "\n")
+                    fh.write(json.dumps(cluster_digest(con, r), ensure_ascii=False) + "\n")
         (ndir / "PROMPT.md").write_text(needs_prompt(p, canon))
-        print(f"{len(rows)} topics -> {-(-len(rows) // args.size)} batches in {todo}")
+        print(f"{len(rows)} clusters -> {-(-len(rows) // args.size)} batches in {todo}")
         print(f"instructions: {ndir / 'PROMPT.md'}\nwrite each result to {done}/<same file name>")
         return
 
     # import
     files = [Path(f) for f in args.files] or sorted((ndir / "done").glob("*.jsonl"))
-    topics = {r[0] for r in topic_rows(con, by)}
+    clusters = {r[0] for r in cluster_rows(con)}
     ok, bad = 0, []
     for f in files:
         for line in f.read_text().splitlines():
@@ -1489,36 +1650,45 @@ def cmd_needs(p: Project, args) -> None:
             except json.JSONDecodeError:
                 bad.append((f.name, line[:60], "not JSON"))
                 continue
-            topic = r.get("topic")
-            if topic not in topics:
-                bad.append((f.name, str(topic), "not a topic of this project"))
+            cluster = r.get("cluster", r.get("topic"))        # "topic" is the key older batches used
+            if cluster not in clusters:
+                bad.append((f.name, str(cluster), "not a cluster of this project"))
                 continue
             vals, row_ok = {}, True
             for kind in NEED_KINDS:
-                v = r.get(kind)
-                v = None if v is None or str(v).strip().lower() in ("", "null", "none") else str(v).strip()
-                if v is not None and v not in canon[kind]:
-                    bad.append((f.name, topic, f"{kind} is not in needs/canon.json: {v[:60]!r}"))
-                    row_ok = False
-                vals[kind] = v
+                v = r.get(kind)                              # a list, most-served first; one string is accepted
+                got = []
+                for x in (v if isinstance(v, list) else [v]):
+                    x = "" if x is None else str(x).strip()
+                    if x.lower() in ("", "null", "none") or x in got:
+                        continue
+                    if x not in canon[kind]:
+                        bad.append((f.name, cluster, f"{kind} is not in needs/canon.json: {x[:60]!r}"))
+                        row_ok = False
+                    got.append(x)
+                vals[kind] = NEED_SEP.join(got) or None
             if row_ok:
-                con.execute("INSERT OR REPLACE INTO needs VALUES (?, ?, ?, ?)",
-                            [topic, vals["nudge"], vals["motivation"], vals["friction"]])
+                con.execute("INSERT OR REPLACE INTO needs (cluster, nudge, motivation, friction, task) VALUES (?, ?, ?, ?, ?)",
+                            [cluster, vals["nudge"], vals["motivation"], vals["friction"], vals["task"]])
                 ok += 1
-    con.execute("DELETE FROM needs WHERE topic NOT IN (SELECT unnest(?))", [list(topics)])
-    left = len(topics) - con.execute("SELECT count(*) FROM needs").fetchone()[0]
+    con.execute("DELETE FROM needs WHERE cluster NOT IN (SELECT unnest(?))", [list(clusters)])
+    left = len(clusters) - con.execute("SELECT count(*) FROM needs").fetchone()[0]
     no_mot = con.execute("SELECT count(*) FROM needs WHERE motivation IS NULL").fetchone()[0]
-    print(f"{ok} topics mapped from {len(files)} files; {left} topics still unmapped; "
+    print(f"{ok} clusters mapped from {len(files)} files; {left} clusters still unmapped; "
           f"{no_mot} mapped with no motivation (extend needs/canon.json if they share one)")
+    if canon["task"]:
+        no_task = con.execute("SELECT count(*) FROM needs WHERE task IS NULL").fetchone()[0]
+        print(f"{no_task} mapped with no task (extend the tasks in needs/canon.json if they share one)")
     for kind in NEED_KINDS:
-        print(f"\n{CANON_KEYS[kind]}, by monthly search volume:")
-        for stmt, n_topics, n_q, vol in con.execute(f"""
-                WITH t AS (SELECT {topic_sql(by)} AS topic, q.volume
+        print(f"\n{CANON_KEYS[kind]}, by monthly search volume (a cluster counts under each statement it carries):")
+        for stmt, n_clusters, n_q, vol in con.execute(f"""
+                WITH t AS (SELECT {CLUSTER_SQL} AS cluster, q.volume
                            FROM queries q LEFT JOIN clusters c USING (query) WHERE q.status = 'active')
-                SELECT n.{kind}, count(DISTINCT t.topic), count(*), coalesce(sum(t.volume), 0)
-                FROM t JOIN needs n USING (topic) WHERE n.{kind} IS NOT NULL
+                SELECT x.stmt, count(DISTINCT t.cluster), count(*), coalesce(sum(t.volume), 0)
+                FROM t JOIN needs n USING (cluster), unnest(string_split(n.{kind}, '{NEED_SEP}')) AS x(stmt)
+                WHERE n.{kind} IS NOT NULL
                 GROUP BY 1 ORDER BY 4 DESC LIMIT 8""").fetchall():
-            print(f"  {vol:>8,}  {stmt}  ({n_topics} topics, {n_q} queries)")
+            print(f"  {vol:>8,}  {stmt}  ({n_clusters} clusters, {n_q} queries)")
     if bad:
         print(f"\n{len(bad)} problems:")
         for name, t, why in bad[:20]:
@@ -1585,12 +1755,12 @@ def main() -> None:
                    help="largest job to label inside the agent session")
 
     sub.add_parser("geo")
-    s = sub.add_parser("needs", help="topic -> nudge / motivation / friction")
-    s.add_argument("action", choices=["sample", "check", "export", "import"]); s.add_argument("files", nargs="*")
-    s.add_argument("--by", help="what a topic is: 'cluster' (default) or a taxonomy field key")
-    s.add_argument("--without-serps", action="store_true", help="map topics even though some queries have no SERP")
-    s.add_argument("--n", type=int, default=150, help="sample: how many of the biggest topics to print")
-    s.add_argument("--size", type=int, default=60, help="export: topics per batch")
+    s = sub.add_parser("needs", help="cluster -> nudge / motivation / friction / task")
+    s.add_argument("action", choices=["sample", "check", "audit", "evidence", "export", "import"]); s.add_argument("files", nargs="*")
+    s.add_argument("--without-audit", action="store_true", help="export although the lists were never checked against the AI Overviews")
+    s.add_argument("--without-serps", action="store_true", help="map clusters even though some queries have no SERP")
+    s.add_argument("--n", type=int, default=150, help="sample, audit: how many of the biggest clusters to use")
+    s.add_argument("--size", type=int, default=60, help="export: clusters per batch")
 
     args = ap.parse_args()
     handler = {"init": cmd_init, "status": cmd_status, "discover": cmd_discover, "add": cmd_add,

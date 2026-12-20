@@ -126,11 +126,14 @@ def load() -> None:
                    "(SELECT " + ", ".join(f"NULL::VARCHAR AS {c}" for c in cols) + " WHERE false)"
 
         extras = table("serp_extras", ["query", "paa", "related", "local_pack", "ai_overview", "ai_sources"])
-        needs = table("needs", ["topic", "nudge", "motivation", "friction"])
-        meta = dict(con.execute("SELECT key, value FROM src.meta").fetchall())
-        by = meta.get("needs_by", "cluster")
-        valid = by == "cluster" or by in {f["key"] for f in label_fields}
-        topic = "coalesce(c.cluster, q.query)" if by == "cluster" or not valid else f"l.{by}"
+        # a project whose needs table is still keyed by "topic" (not yet opened by qe.py since the rename)
+        need_cols = ["cluster", "nudge", "motivation", "friction", "task"]
+        if "topic" in have.get("needs", set()):
+            got = have["needs"]
+            sel = ", ".join(c if c in got else f"NULL::VARCHAR AS {c}" for c in need_cols[1:])
+            needs = f"(SELECT topic AS cluster, {sel} FROM src.needs)"
+        else:
+            needs = table("needs", need_cols)
         pivots = "".join(f", max(value) FILTER (field = '{f['key']}') AS {f['key']}" for f in label_fields)
         label_cols = "".join(f", l.{f['key']}" for f in label_fields)
         con.execute(f"""
@@ -156,7 +159,7 @@ def load() -> None:
                    sp.features AS serp_features, t.top_domains,
                    x.paa AS people_also_ask, x.related AS related_searches,
                    x.ai_overview AS ai_overview_text, x.ai_sources AS ai_overview_sources,
-                   {topic} AS topic, n.nudge, n.motivation, n.friction,
+                   n.nudge, n.motivation, n.friction, n.task,
                    g.place_raw AS place, g.city, g.state, g.county, g.metro,
                    g.city_population, g.metro_population, g.geo_match, g.location_class
                    {label_cols}
@@ -167,7 +170,7 @@ def load() -> None:
             LEFT JOIN src.low_competition lc USING (query)
             LEFT JOIN src.cluster_competition cc ON cc.cluster = c.cluster
             LEFT JOIN src.geo g USING (query) LEFT JOIN l USING (query)
-            LEFT JOIN {needs} n ON n.topic = {topic}
+            LEFT JOIN {needs} n ON n.cluster = coalesce(c.cluster, q.query)
         """)
         con.execute("""
             CREATE OR REPLACE TABLE ranks AS
@@ -189,10 +192,11 @@ def load() -> None:
         ("cluster_low_competition", "Low-competition cluster", "cluster_low_competition", "bool"),
         ("low_competition_vetted", "Low competition (vetted domain)", "low_competition_vetted", "bool"),
         ("low_competition_domains", "Low-competition domains", "low_competition_domains", "text"),
-        ("motivation", "Motivation / user need", "motivation", "enum"),
-        ("nudge", "Intrinsic nudge", "nudge", "enum"),
-        ("friction", "Friction", "friction", "enum"),
-        ("topic", "Topic", "topic", "text"),
+        # several statements per cluster ("a | b"), so these filter by "contains", like a multi-value label
+        ("motivation", "Motivation / user need", "motivation", "text"),
+        ("nudge", "Intrinsic nudge", "nudge", "text"),
+        ("friction", "Friction", "friction", "text"),
+        ("task", "Task", "task", "text"),
         ("status", "Status", "status", "enum"),
         ("cut_reason", "Cut reason", "cut_reason", "enum"),
         ("sources", "Found by", "sources", "enum"),
@@ -276,17 +280,29 @@ def load() -> None:
         if all(k in known for k in combo):
             views.append(("_".join(combo), " × ".join(known[k][0] for k in combo),
                           [(f"coalesce(CAST({known[k][1]} AS VARCHAR), '(none)')", k, known[k][0]) for k in combo]))
-    if has("motivation") or has("nudge") or has("friction"):
-        # the stack ranks: each view sorts by monthly search volume, biggest first
-        views += [
-            ("motivation", "Motivations", [("coalesce(motivation, '(none)')", "motivation", "Motivation / user need")]),
-            ("nudge", "Nudges", [("coalesce(nudge, '(none)')", "nudge", "Intrinsic nudge")]),
-            ("friction", "Frictions", [("coalesce(friction, '(none)')", "friction", "Friction")]),
-            ("topic", "Topics", [("topic", "topic", "Topic"),
-                                 ("coalesce(nudge, '')", "nudge", "Intrinsic nudge"),
-                                 ("coalesce(motivation, '')", "motivation", "Motivation / user need"),
-                                 ("coalesce(friction, '')", "friction", "Friction")]),
-        ]
+    if has("motivation") or has("nudge") or has("friction") or has("task"):
+        # The stack ranks. One search is rarely one need, so a cluster can carry several statements of a
+        # kind ("a | b", most-served first); each view counts a query under every statement it carries.
+        def exploded(kinds: list) -> str:
+            src = "rows {where}"
+            for kd in kinds:
+                src = (f"(SELECT *, unnest(string_split(coalesce({kd}, '(none)'), ' | ')) AS {kd}__item FROM {src})")
+            return src
+        need_views = [("motivation", "Motivations", "Motivation / user need"), ("nudge", "Nudges", "Intrinsic nudge"),
+                      ("friction", "Frictions", "Friction")] + ([("task", "Tasks", "Task")] if has("task") else [])
+        for k, plural, label in need_views:
+            views.append((k, plural, [(f"{k}__item", k, label)]))
+            view_sources[k] = (exploded([k]), None)
+        if has("task"):
+            views.append(("motivation_task", "Motivation × Task", [("motivation__item", "motivation", "Motivation / user need"),
+                                                                   ("task__item", "task", "Task")]))
+            view_sources["motivation_task"] = (exploded(["motivation", "task"]), None)
+        views.append(("cluster_needs", "Clusters with needs",
+                      [("coalesce(cluster, query)", "cluster", "Cluster"),
+                       ("coalesce(nudge, '')", "nudge", "Intrinsic nudge"),
+                       ("coalesce(motivation, '')", "motivation", "Motivation / user need"),
+                       ("coalesce(friction, '')", "friction", "Friction"),
+                       *([("coalesce(task, '')", "task", "Task")] if has("task") else [])]))
     if geo:
         views.append(("metro", "Metros", [("coalesce(metro, state, '(' || location_class || ')')", "metro", "Metro")]))
     views.append(("sources", "Found by", [("sources", "sources", "Found by")]))
@@ -295,7 +311,7 @@ def load() -> None:
     view_groups = {}
     for key, _, keys in views:
         aliases = {alias for _, alias, _ in keys}
-        view_groups[key] = ("needs" if aliases & {"motivation", "nudge", "friction", "topic"} else
+        view_groups[key] = ("needs" if aliases & {"motivation", "nudge", "friction", "task"} else
                             "serp" if aliases & {"site"} else
                             "places" if aliases & {"metro", "city", "state"} else
                             "labels" if aliases & label_keys else "core")
@@ -321,7 +337,7 @@ def load() -> None:
             ("n", "Queries", "count(*)", "num", "true"),
             ("volume", "Searches / mo", "sum(volume)", "vol", None),
             ("share", "Share of volume", "round(100.0 * sum(volume) / nullif(sum(sum(volume)) OVER (), 0), 1)", "pct1", None),
-            *([("topics", "Topics", "count(DISTINCT topic)", "num", None)] if has("motivation") else []),
+            *([("clusters", "Clusters", "count(DISTINCT coalesce(cluster, query))", "num", None)] if has("motivation") or has("task") else []),
             ("kd", "Typical difficulty", "median(difficulty)", "kd", None),
             ("cpc", "Avg cost / click", "round(avg(cpc), 2)", "money", None),
             ("serps", "SERPs", "count(*) FILTER (serp_fetched)", "num", None),
