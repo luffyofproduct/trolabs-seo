@@ -26,8 +26,10 @@ import gzip
 import io
 import json
 import math
+import os
 import re
 import shutil
+import signal
 import sys
 import tempfile
 import threading
@@ -109,7 +111,26 @@ CHART_CAP = 5000          # rows one chart query may return
 LONG_TEXT = 60            # a text column averaging more characters than this is prose, not a label
 GROUP_CACHE = 12          # grouped results kept ready for paging
 
-TMP = tempfile.mkdtemp(prefix="query-explorer-")
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+# The copy can be large, so it must not outlive the app. A server that was killed outright could
+# not remove its own; the folder carries its process id, and the next server to start removes it.
+for old in Path(tempfile.gettempdir()).glob("query-explorer-*-*"):
+    pid = old.name.split("-")[2]
+    if pid.isdigit() and not _running(int(pid)):
+        shutil.rmtree(old, ignore_errors=True)
+TMP = tempfile.mkdtemp(prefix=f"query-explorer-{os.getpid()}-")
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))      # so that the cleanup below runs on a plain kill too
 con = duckdb.connect(str(Path(TMP) / "rows.duckdb"))
 # The only file DuckDB may open is this project's database.
 con.execute("SET allowed_paths = [{}]".format(", ".join(
