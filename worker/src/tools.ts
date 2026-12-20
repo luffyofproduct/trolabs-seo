@@ -191,6 +191,25 @@ export function createServer(): McpServer {
       ),
   );
 
+  server.registerTool(
+    "cluster_serps",
+    {
+      description:
+        "Start a clustering job over SERPs the caller already has: groups keywords that share ranking " +
+        "URLs, with the same method as cluster_keywords. Free (no SerpAPI searches). Returns a job_id; " +
+        "poll it with get_job (app: keyword-research).",
+      inputSchema: {
+        serps: z
+          .array(z.object({ keyword: z.string(), urls: z.array(z.string()).describe("Organic URLs in ranking order") }))
+          .min(2)
+          .describe("One entry per keyword"),
+        max_organic_urls: z.number().int().min(1).max(20).default(10).describe("SERP depth compared"),
+        common_urls: z.number().int().min(1).default(2).describe("Shared URLs needed to join a cluster"),
+      },
+    },
+    (args) => run(() => json("keyword-research", "/api/cluster/from-serps/start", args)),
+  );
+
   // ---- emd-finder --------------------------------------------------------
 
   server.registerTool(

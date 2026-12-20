@@ -1,8 +1,8 @@
 {
   "name": "trolabs-seo",
   "displayName": "TroLabsSEO",
-  "version": "0.5.0",
-  "description": "SERP scoring, keyword discovery and clustering, domain finding, user research, local homepage briefs, new site setup and layout matching from your AI assistant.",
+  "version": "0.6.0",
+  "description": "SERP scoring, keyword discovery and clustering, query datasets with a local explorer app, domain finding, user research, local homepage briefs, new site setup and layout matching from your AI assistant.",
   "author": {
     "name": "TroLabs"
   },
@@ -16,6 +16,7 @@
     "user-research",
     "audience-research",
     "content-brief",
-    "local-seo"
+    "local-seo",
+    "query-explorer"
   ]
 }
