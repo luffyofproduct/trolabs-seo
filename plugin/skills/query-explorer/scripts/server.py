@@ -17,8 +17,10 @@ writing to it while the app is open; the Reload button picks up new data.
 
 import argparse
 import csv
+import gzip
 import io
 import json
+import math
 import sys
 from pathlib import Path
 
@@ -37,6 +39,55 @@ DB_PATH = ROOT / "data" / "queries.duckdb"
 if not DB_PATH.exists():
     sys.exit(f"{DB_PATH} not found — run the pipeline first (qe.py init, add, …)")
 
+# ---- geography for the map: the same Albers USA projection as geo/us_states.json ----
+
+def _conic(p0: float, p1: float):
+    p0, p1 = math.radians(p0), math.radians(p1)
+    n = (math.sin(p0) + math.sin(p1)) / 2
+    c = 1 + math.sin(p0) * (2 * n - math.sin(p0))
+    r0 = math.sqrt(c) / n
+
+    def raw(lam, phi):
+        r = math.sqrt(max(c - 2 * n * math.sin(phi), 0)) / n
+        return r * math.sin(n * lam), r0 - r * math.cos(n * lam)
+    return raw
+
+
+def _projection(parallels, rotate, center, k, tx, ty):
+    raw = _conic(*parallels)
+    cx, cy = raw(math.radians(center[0]), math.radians(center[1]))
+
+    def project(lon, lat):
+        x, y = raw(math.radians(lon + rotate), math.radians(lat))
+        return round(tx + k * (x - cx), 1), round(ty - k * (y - cy), 1)
+    return project
+
+
+_K, _TX, _TY = 1300, 487.5, 305          # d3.geoAlbersUsa().scale(1300).translate([487.5, 305])
+_LOWER48 = _projection((29.5, 45.5), 96, (-0.6, 38.7), _K, _TX, _TY)
+_ALASKA = _projection((55, 65), 154, (-2, 58.5), _K * 0.35, _TX - 0.307 * _K, _TY + 0.201 * _K)
+_HAWAII = _projection((8, 18), 157, (-3, 19.9), _K, _TX - 0.205 * _K, _TY + 0.212 * _K)
+CITY_XY: dict = {}     # (city, state) -> (x, y)
+METRO_XY: dict = {}    # metro title -> (x, y) of its largest place
+
+
+def _load_places() -> None:
+    best = {}
+    with gzip.open(HERE / "geo" / "us_places.csv.gz", "rt", encoding="utf-8", newline="") as fh:
+        for r in csv.DictReader(fh):
+            if r["kind"] != "city" or not r["lat"]:
+                continue
+            proj = {"AK": _ALASKA, "HI": _HAWAII}.get(r["state"], _LOWER48)
+            xy = proj(float(r["lng"]), float(r["lat"]))
+            CITY_XY[(r["name"], r["state"])] = xy
+            pop = int(r["population"]) if r["population"] else 0
+            if r["cbsa_title"] and pop >= best.get(r["cbsa_title"], (-1,))[0]:
+                best[r["cbsa_title"]] = (pop, xy)
+    METRO_XY.update({k: v[1] for k, v in best.items()})
+
+
+_load_places()
+
 app = FastAPI(title="Query Explorer")
 con = duckdb.connect()
 S: dict = {}          # the schema in force, rebuilt on every load
@@ -53,6 +104,22 @@ def load() -> None:
 
     con.execute(f"ATTACH '{DB_PATH}' AS src (READ_ONLY)")
     try:
+        # A project built by an older version of the pipeline may lack newer tables or
+        # columns. Stand in an empty one so the app still opens.
+        have = {}
+        for t, c in con.execute("SELECT table_name, column_name FROM duckdb_columns() WHERE database_name = 'src'").fetchall():
+            have.setdefault(t, set()).add(c)
+
+        def table(name: str, cols: list) -> str:
+            if name in have and all(c in have[name] for c in cols):
+                return f"src.{name}"
+            got = have.get(name, set())
+            sel = ", ".join(c if c in got else f"NULL::VARCHAR AS {c}" for c in cols)
+            return f"(SELECT {sel} FROM src.{name})" if name in have else \
+                   "(SELECT " + ", ".join(f"NULL::VARCHAR AS {c}" for c in cols) + " WHERE false)"
+
+        extras = table("serp_extras", ["query", "paa", "related", "local_pack", "ai_overview", "ai_sources"])
+        needs = table("needs", ["topic", "nudge", "motivation", "friction"])
         meta = dict(con.execute("SELECT key, value FROM src.meta").fetchall())
         by = meta.get("needs_by", "cluster")
         valid = by == "cluster" or by in {f["key"] for f in label_fields}
@@ -86,11 +153,11 @@ def load() -> None:
             FROM src.queries q
             LEFT JOIN s USING (query) LEFT JOIN src.clusters c USING (query)
             LEFT JOIN src.serps sp USING (query) LEFT JOIN t USING (query)
-            LEFT JOIN src.serp_extras x USING (query)
+            LEFT JOIN {extras} x USING (query)
             LEFT JOIN src.low_competition lc USING (query)
             LEFT JOIN src.cluster_competition cc ON cc.cluster = c.cluster
             LEFT JOIN src.geo g USING (query) LEFT JOIN l USING (query)
-            LEFT JOIN src.needs n ON n.topic = {topic}
+            LEFT JOIN {needs} n ON n.topic = {topic}
         """)
     finally:
         con.execute("DETACH src")
@@ -174,8 +241,17 @@ def load() -> None:
         views.append(("metro", "Metros", [("coalesce(metro, state, '(' || location_class || ')')", "metro", "Metro")]))
     views.append(("sources", "Found by", [("sources", "sources", "Found by")]))
 
+    # a view whose rows are places also gets a map
+    view_maps = {}
+    for key, _, keys in views:
+        aliases = [alias for _, alias, _ in keys]
+        kind = next((k for k in ("metro", "city", "state") if k in aliases), None)
+        if kind and geo:
+            view_maps[key] = kind
+
     S.clear()
     S.update(
+        view_maps=view_maps,
         title=tax.get("title") or f"Query Explorer — {ROOT.parent.name}",
         fields=fields, field_map={k: (col, kind) for k, _, col, kind in fields},
         labels={k: label for k, label, _, _ in fields},
@@ -330,7 +406,7 @@ def get_schema():
                 f"SELECT {col} FROM rows WHERE {col} IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC").fetchall()]
         fields.append(f)
     return {"title": S["title"], "fields": fields,
-            "views": [{"key": k, "label": label} for k, label, _ in S["views"]],
+            "views": [{"key": k, "label": label, "map": S["view_maps"].get(k)} for k, label, _ in S["views"]],
             "default_rules": S["default_rules"], "quick_filters": S["quick_filters"],
             "total": con.execute("SELECT count(*) FROM rows").fetchone()[0]}
 
@@ -362,6 +438,49 @@ def query(request: Request, limit: int = Query(100, le=1000), offset: int = 0,
     return {"columns": cols, "rows": [list(r) for r in rows], "total": total,
             "summary": [{"label": label, "value": v, "fmt": fmt} for (label, _, fmt), v in zip(S["summary"], srow)],
             "distributions": distributions(where, args)}
+
+
+@app.get("/api/states")
+def states():
+    return FileResponse(HERE / "geo" / "us_states.json", media_type="application/json")
+
+
+@app.get("/api/map")
+def map_data(request: Request, group: str = ""):
+    """The filtered set aggregated by place, with map coordinates. States come back as
+    regions to shade; metros and cities as points to size."""
+    kind = S["view_maps"].get(group)
+    if not kind:
+        return JSONResponse({"error": "this view has no map"}, status_code=400)
+    where, args = build_where(dict(request.query_params))
+    place = {"state": "state", "metro": "metro", "city": "city"}[kind]
+    keys = "city, state" if kind == "city" else place
+    cond = f"{place} IS NOT NULL" if not where else f"({where[7:]}) AND {place} IS NOT NULL"
+    rows = con.execute(f"""
+        SELECT {keys}, count(*) AS n, coalesce(sum(volume), 0) AS volume,
+               count(*) FILTER (low_competition) AS low, count(low_competition) AS assessed
+        FROM rows WHERE {cond} GROUP BY {keys} ORDER BY volume DESC, n DESC""", args).fetchall()
+    total = con.execute(f"SELECT count(*), coalesce(sum(volume), 0) FROM rows {where}", args).fetchone()
+    items, unplaced = [], 0
+    for r in rows:
+        if kind == "city":
+            (city, st), rest = r[:2], r[2:]
+            label, value, xy = f"{city}, {st}", city, CITY_XY.get((city, st))
+        else:
+            label, rest = r[0], r[1:]
+            value, xy = label, (METRO_XY.get(label) if kind == "metro" else None)
+        item = {"label": label, "value": value, "n": rest[0], "volume": rest[1],
+                "low": rest[2], "assessed": rest[3]}
+        if kind != "state":
+            if not xy:
+                unplaced += 1
+                continue
+            item["x"], item["y"] = xy
+        items.append(item)
+    placed_n = sum(i["n"] for i in items)
+    return {"kind": kind, "field": place, "items": items[:600], "more": max(0, len(items) - 600),
+            "unplaced": unplaced, "placed_queries": placed_n, "total_queries": total[0],
+            "placed_volume": sum(i["volume"] for i in items), "total_volume": total[1]}
 
 
 def distributions(where: str, args: list) -> list:

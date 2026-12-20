@@ -130,7 +130,7 @@ These are read off queries and SERPs, not heard from users. Say so when reportin
 uv run <skill-dir>/scripts/server.py        # http://127.0.0.1:8095
 ```
 
-Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; **Motivations**, **Nudges** and **Frictions** views that stack rank each by monthly search volume, with its share of the market, and a **Topics** view with all three side by side; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
+Run it in the background and give the user the URL. It has a view per label, plus clusters, metros and sources; **Motivations**, **Nudges** and **Frictions** views that stack rank each by monthly search volume, with its share of the market, and a **Topics** view with all three side by side; rule-based filters; live distributions; CSV export. The **Low competition** and **Low-competition clusters** buttons filter to those in one click. Views whose rows are places (states, metros, cities) open with a map: states shaded by the chosen measure, metros and cities as circles sized by it; clicking a place filters to it. Ranked views open with a one-sentence headline and bars in the volume column. **Reload data** picks up anything the pipeline wrote since it started, so the app can stay open from phase 2 on.
 
 ## Output
 

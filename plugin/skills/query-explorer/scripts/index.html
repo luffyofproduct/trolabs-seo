@@ -165,6 +165,38 @@
   td { padding: 7px 12px 7px 0; border-bottom: 1px solid var(--grid); }
   tbody tr:hover { background: var(--wash); }
   td:first-child { min-width: 240px; }
+  /* headline: the one thing the current view says */
+  .headline { margin: 0; padding: 14px 20px 2px; font-size: 15px; color: var(--ink-2); }
+  .headline b { color: var(--ink); font-weight: 700; }
+  .headline:empty { display: none; }
+
+  /* bars inside table cells: magnitude readable down a column */
+  .cellbar { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+  .cellbar i { flex: none; width: 72px; height: 8px; border-radius: 2px; background: var(--grid); overflow: hidden; }
+  .cellbar i b { display: block; height: 100%; background: var(--accent); border-radius: 0 4px 4px 0; }
+  .cellbar.pct i b { background: #1b64be; }
+
+  /* map */
+  .mapbox { padding: 10px 20px 4px; }
+  .mapbox[hidden] { display: none; }
+  .maphead { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 4px; }
+  .maphead .t { font-size: 13px; font-weight: 600; color: var(--ink); }
+  .maphead .note { font-size: 12px; color: var(--muted); }
+  .mapwrap { max-width: 880px; }
+  .mapwrap svg { display: block; width: 100%; height: auto; }
+  .mapwrap .st { fill: #efeee9; stroke: var(--plane); stroke-width: 1.2; }
+  .mapwrap .st.data { cursor: pointer; }
+  .mapwrap .st.data:hover { stroke: var(--ink); stroke-width: 1.4; }
+  .mapwrap .dot { fill: #2370cd; fill-opacity: 0.62; stroke: var(--plane); stroke-width: 1.5; cursor: pointer; }
+  .mapwrap .dot:hover { fill-opacity: 0.95; stroke: var(--ink); }
+  .mapwrap .dot.sel, .mapwrap .st.sel { stroke: var(--ink); stroke-width: 2; }
+  .mapwrap text { font: 600 11px system-ui, sans-serif; fill: var(--ink); paint-order: stroke;
+                  stroke: var(--plane); stroke-width: 3px; stroke-linejoin: round; pointer-events: none; }
+  .mapwrap text.onfill { stroke: none; }
+  .maplegend { display: flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--ink-2); margin: 2px 0 8px; }
+  .maplegend span.sw { width: 22px; height: 9px; border-radius: 2px; }
+  .maplegend svg { display: block; }
+
   .quick { display: inline-flex; gap: 6px; }
   .quick button {
     font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 5px 12px;
@@ -296,6 +328,16 @@
         <button class="btn" type="button" id="next">Next →</button>
         <button class="btn primary" type="button" id="csv">Export CSV</button>
       </div>
+    </div>
+    <p class="headline" id="headline"></p>
+    <div class="mapbox" id="mapbox" hidden>
+      <div class="maphead">
+        <span class="t" id="mapTitle"></span>
+        <div class="seg" role="group" aria-label="Map measure" id="mapMetric"></div>
+        <span class="note" id="mapNote"></span>
+      </div>
+      <div class="mapwrap" id="map"></div>
+      <div class="maplegend" id="mapLegend"></div>
     </div>
     <div class="dists" id="dists"></div>
     <div class="tablewrap">
@@ -669,7 +711,7 @@
     var mine = ++seq;
     fetch("/api/query?" + params().toString())
       .then(function (r) { return r.json(); })
-      .then(function (d) { if (mine === seq) render(d); })   // ignore stale responses
+      .then(function (d) { if (mine === seq) { render(d); loadMap(mine); } })   // ignore stale responses
       .catch(function (e) { el("state").hidden = false; el("state").textContent = "Error: " + e.message; });
   }
 
@@ -757,12 +799,22 @@
              esc(c.label) + extra + "</th>";
     }).join("") + "</tr>";
 
+    var colMax = { volume: 0 };
+    if (idx.volume != null) d.rows.forEach(function (r) { colMax.volume = Math.max(colMax.volume, r[idx.volume] || 0); });
+    drawHeadline(d, idx, show);
+
     el("body").innerHTML = d.rows.map(function (r) {
       return "<tr>" + show.map(function (c) {
         var v = r[idx[c.key]], txt = fmt(v, c.fmt);
         var tip = c.tip ? r[idx[c.tip]] : null;
         if (tip && v != null && v !== 0 && v !== "" && v !== false) {
           txt = '<span class="ydtip" data-yd="' + esc(tip) + '">' + txt + "</span>";
+        }
+        // in aggregate views, volume and low-competition share read as bars down the column
+        if (group && c.key === "volume" && v != null && colMax.volume > 0) {
+          txt = '<span class="cellbar">' + txt + '<i><b style="width:' + (v / colMax.volume * 100).toFixed(1) + '%"></b></i></span>';
+        } else if (group && c.key === "low_competition_pct" && v != null) {
+          txt = '<span class="cellbar pct">' + txt + '<i><b style="width:' + Math.min(100, v).toFixed(1) + '%"></b></i></span>';
         }
         var cls = NUMFMT[c.fmt] ? "num" : (c.fmt === "dim" ? "dim" : "");
         return "<td" + (cls ? ' class="' + cls + '"' : "") + ">" + txt + "</td>";
@@ -776,6 +828,141 @@
     el("next").disabled = to >= total;
     el("state").hidden = d.rows.length > 0;
     if (!d.rows.length) el("state").textContent = "No rows match these filters.";
+  }
+
+  // ---------- headline ----------
+  // One sentence for what the ranking says, when the view is ranked by volume.
+  function drawHeadline(d, idx, show) {
+    var box = el("headline");
+    box.innerHTML = "";
+    if (!group || sort !== "volume" || dir !== "desc" || offset !== 0) return;
+    if (idx.share == null || idx.volume == null) return;
+    var named = d.rows.filter(function (r) {
+      var k = String(r[0] == null ? "" : r[0]);
+      return k && k.charAt(0) !== "(" && r[idx.share] != null;
+    });
+    if (named.length < 2) return;
+    var keyCols = show.filter(function (c) { return c.fmt === "text" && c.key !== "top_query"; }).length;
+    var name = function (r) { return r.slice(0, keyCols).filter(Boolean).join(" · "); };
+    var top = named[0], top3 = named.slice(0, 3).reduce(function (a, r) { return a + r[idx.share]; }, 0);
+    var html = "<b>" + esc(name(top)) + "</b> is the largest: " + fmtV(top[idx.volume]) + " searches a month, <b>" +
+               Number(top[idx.share]).toFixed(1) + "%</b> of the volume in this view.";
+    if (named.length > 3) html += " The top three hold " + top3.toFixed(0) + "%.";
+    box.innerHTML = html;
+  }
+
+  // ---------- map ----------
+  var STATES = null, mapMetric = "volume";
+  var MAP_METRICS = [["volume", "Search volume"], ["n", "Queries"], ["low", "Low-competition queries"]];
+  var SEQ = ["#cce3fd", "#9dc8f7", "#6aabf1", "#338ced", "#1b64be", "#0e3d7e"];   // one hue, light to dark
+  var NS = "http://www.w3.org/2000/svg";
+  function svgEl(tag, attrs) {
+    var n = document.createElementNS(NS, tag);
+    for (var k in attrs) n.setAttribute(k, attrs[k]);
+    return n;
+  }
+
+  function loadMap(mine) {
+    var kind = VIEWMAP[group];
+    el("mapbox").hidden = !kind;
+    if (!kind) return;
+    var p = params(); p.delete("limit"); p.delete("offset"); p.delete("sort"); p.delete("dir");
+    var need = [fetch("/api/map?" + p.toString()).then(function (r) { return r.json(); })];
+    if (!STATES) need.push(fetch("/api/states").then(function (r) { return r.json(); }));
+    Promise.all(need).then(function (res) {
+      if (res[1]) STATES = res[1];
+      if (mine === seq) drawMap(res[0]);
+    });
+  }
+
+  function drawMap(m) {
+    var seg = el("mapMetric");
+    seg.innerHTML = "";
+    MAP_METRICS.forEach(function (pair) {
+      var b = document.createElement("button");
+      b.type = "button"; b.textContent = pair[1];
+      b.setAttribute("aria-pressed", String(pair[0] === mapMetric));
+      b.addEventListener("click", function () { mapMetric = pair[0]; drawMap(m); });
+      seg.appendChild(b);
+    });
+    var metricLabel = MAP_METRICS.filter(function (x) { return x[0] === mapMetric; })[0][1].toLowerCase();
+    var unit = mapMetric === "volume" ? " searches/mo" : (mapMetric === "n" ? " queries" : " low-competition queries");
+    var items = m.items.filter(function (i) { return i[mapMetric] > 0; });
+    var max = items.reduce(function (a, i) { return Math.max(a, i[mapMetric]); }, 0);
+    var selected = rules.filter(function (r) { return r.field === m.field && r.op === "is"; }).map(function (r) { return r.value; })[0];
+    var tip = function (i) {
+      var low = i.assessed ? " · " + Math.round(i.low / i.assessed * 100) + "% of assessed queries are low competition" : "";
+      return i.label + " — " + fmtV(i.volume) + " searches/mo · " + fmtN(i.n) + " queries" + low;
+    };
+    el("mapTitle").textContent = (m.kind === "state" ? "States" : m.kind === "metro" ? "Metros" : "Cities") +
+      " by " + metricLabel;
+    var share = m.total_queries ? Math.round(m.placed_queries / m.total_queries * 100) : 0;
+    el("mapNote").textContent = fmtN(m.placed_queries) + " of " + fmtN(m.total_queries) + " queries in this view name a place on the map (" +
+      share + "%)" + (m.unplaced ? "; " + fmtN(m.unplaced) + (m.unplaced === 1 ? " place" : " places") + " could not be located" : "") +
+      (m.more ? "; showing the top 600" : "") + ". Click a place to filter to it.";
+
+    var vb = STATES.viewBox, svg = svgEl("svg", { viewBox: "0 0 " + vb[0] + " " + vb[1], role: "img",
+      "aria-label": el("mapTitle").textContent + ". The table below holds the same numbers." });
+    var byState = {};
+    if (m.kind === "state") items.forEach(function (i) { byState[i.value] = i; });
+    var step = function (v) { return SEQ[Math.min(SEQ.length - 1, Math.floor(Math.sqrt(v / max) * SEQ.length))]; };
+
+    Object.keys(STATES.states).forEach(function (abbr) {
+      var st = STATES.states[abbr], i = byState[abbr];
+      var path = svgEl("path", { d: st.d, "class": "st" + (i ? " data ydtip" : "") + (i && selected === abbr ? " sel" : "") });
+      if (i) {
+        path.style.fill = step(i[mapMetric]);
+        path.setAttribute("data-yd", tip({ label: st.name, volume: i.volume, n: i.n, low: i.low, assessed: i.assessed }));
+        path.addEventListener("click", function (e) { e.stopPropagation(); filterTo(m.field, abbr); });
+      }
+      svg.appendChild(path);
+    });
+
+    if (m.kind === "state") {
+      // name the leaders on the map; everything else is in the tooltip and the table
+      items.slice().sort(function (a, b) { return b[mapMetric] - a[mapMetric]; }).slice(0, 8).forEach(function (i) {
+        var st = STATES.states[i.value];
+        if (!st) return;
+        var dark = SEQ.indexOf(step(i[mapMetric])) >= 3;
+        var t = svgEl("text", { x: st.c[0], y: st.c[1] + 4, "text-anchor": "middle", "class": "onfill" });
+        t.style.fill = dark ? "#fff" : "#0b0b0b";
+        t.textContent = i.value;
+        svg.appendChild(t);
+      });
+    } else {
+      var r = function (v) { return 3.5 + 24 * Math.sqrt(v / max); };          // area follows the value
+      items.slice().sort(function (a, b) { return b[mapMetric] - a[mapMetric]; }).forEach(function (i) {
+        var c = svgEl("circle", { cx: i.x, cy: i.y, r: r(i[mapMetric]).toFixed(1),
+          "class": "dot ydtip" + (selected === i.value ? " sel" : ""), "data-yd": tip(i) });
+        c.addEventListener("click", function (e) { e.stopPropagation(); filterTo(m.field, i.value); });
+        svg.appendChild(c);
+      });
+      var placed = [];
+      items.slice().sort(function (a, b) { return b[mapMetric] - a[mapMetric]; }).slice(0, 12).forEach(function (i) {
+        var y = i.y - r(i[mapMetric]) - 4;
+        if (placed.some(function (q) { return Math.abs(q[0] - i.x) < 90 && Math.abs(q[1] - y) < 13; })) return;
+        if (placed.length >= 7) return;
+        placed.push([i.x, y]);
+        var t = svgEl("text", { x: i.x, y: y, "text-anchor": i.x > vb[0] - 120 ? "end" : (i.x < 120 ? "start" : "middle") });
+        t.textContent = i.label.split(",")[0].split("-")[0];
+        svg.appendChild(t);
+      });
+    }
+    el("map").innerHTML = "";
+    el("map").appendChild(svg);
+
+    var lg = el("mapLegend");
+    if (!items.length) { lg.textContent = "No place in this view has any " + metricLabel + "."; return; }
+    if (m.kind === "state") {
+      lg.innerHTML = "<span>fewer</span>" + SEQ.map(function (c) {
+        return '<span class="sw" style="background:' + c + '"></span>'; }).join("") +
+        "<span>more · up to " + fmtV(max) + unit + "</span>";
+    } else {
+      lg.innerHTML = '<svg width="78" height="56" aria-hidden="true">' +
+        '<circle cx="28" cy="28" r="27.5" fill="none" stroke="#898781"/>' +
+        '<circle cx="28" cy="41.7" r="13.8" fill="none" stroke="#898781"/></svg>' +
+        "<span>circle area = " + metricLabel + " · largest " + fmtV(max) + unit + ", inner ring a quarter of that</span>";
+    }
   }
 
   // ---------- events ----------
@@ -825,7 +1012,10 @@
     window.location = "/api/export?" + p.toString();
   });
 
+  var VIEWMAP = {};      // view key -> "state" | "metro" | "city" for views that have a map
   function drawModes(views) {
+    VIEWMAP = {};
+    views.forEach(function (v) { if (v.map) VIEWMAP[v.key] = v.map; });
     var box = el("modes");
     [{ key: "", label: "Queries" }].concat(views).forEach(function (v) {
       var b = document.createElement("button");
