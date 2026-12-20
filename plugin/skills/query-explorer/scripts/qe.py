@@ -534,26 +534,36 @@ def raw_name(query: str, location: str) -> str:
 
 
 def ai_overview_text(aio: dict) -> str:
-    """The AI Overview as plain text: headings, paragraphs and list items, in order."""
+    """The whole AI Overview as plain text, in order: headings, paragraphs, lists with their sub-lists
+    and local businesses, tables, and code blocks (Google puts letter and form templates in those)."""
     out = []
+
+    def items(entries, depth):
+        for item in entries or []:
+            if not isinstance(item, dict):
+                if item:
+                    out.append(f"{'  ' * depth}- {item}")
+                continue
+            local = item.get("local_result") or {}
+            place = ", ".join(str(local[k]) for k in ("title", "type", "address", "price") if local.get(k))
+            text = " — ".join(x for x in (place, item.get("title"), item.get("snippet")) if x)
+            if text:
+                out.append(f"{'  ' * depth}- {text}")
+            items(item.get("list"), depth + 1)
+            walk(item.get("text_blocks"))
 
     def walk(blocks):
         for b in blocks or []:
             if not isinstance(b, dict):
                 continue
-            kind = b.get("type")
-            if kind == "heading" and b.get("snippet"):
-                out.append(f"## {b['snippet']}")
-            elif kind == "list":
-                for item in b.get("list") or []:
-                    text = " — ".join(x for x in (item.get("title"), item.get("snippet")) if x)
-                    if text:
-                        out.append(f"- {text}")
-                    walk(item.get("text_blocks"))
-            elif kind != "code_block" and b.get("snippet"):
-                out.append(b["snippet"])
-            if kind != "list":
-                walk(b.get("text_blocks"))
+            if b.get("snippet"):
+                out.append(f"## {b['snippet']}" if b.get("type") == "heading" else b["snippet"])
+            if b.get("code"):
+                out.append(b["code"])
+            for row in b.get("table") or []:
+                out.append(" | ".join(str(c) for c in row) if isinstance(row, list) else str(row))
+            items(b.get("list"), 0)
+            walk(b.get("text_blocks"))
 
     walk(aio.get("text_blocks"))
     return "\n".join(out)
@@ -594,7 +604,7 @@ def store_serp(con, query: str, payload: dict, raw_file: str) -> None:
         dump([r.get("question") for r in payload.get("related_questions") or []][:8]),
         dump([r.get("query") for r in payload.get("related_searches") or []][:10]),
         dump([r.get("title") for r in local if isinstance(r, dict)][:5]),
-        ai_overview_text(aio)[:4000] or None, dump(sources[:8])])
+        ai_overview_text(aio) or None, dump(sources[:8])])
 
 
 def cmd_serps(p: Project, args) -> None:
@@ -608,7 +618,9 @@ def cmd_serps(p: Project, args) -> None:
             if not raw or not path.exists():
                 missing += 1
                 continue
+            fetched = con.execute("SELECT fetched_at FROM serps WHERE query = ?", [q]).fetchone()[0]
             store_serp(con, q, json.load(gzip.open(path)), raw)
+            con.execute("UPDATE serps SET fetched_at = ? WHERE query = ?", [fetched, q])
             n += 1
         print(f"re-parsed {n} SERPs from disk, nothing fetched" + (f"; {missing} have no payload on disk" if missing else ""))
         return
@@ -1005,11 +1017,8 @@ def digest_sql(where: str) -> str:
     """
 
 
-# The AI Overview is passed whole: its caveats and later sections are where frictions and the split
-# between different readers show. The cap only guards against a runaway payload.
-AI_OVERVIEW_CHARS = 12000
-
-
+# The AI Overview is passed whole, never cut: its caveats and later sections are where frictions and the
+# split between different readers show.
 def serp_block(features, top, paa, related, local_pack, ai_overview, ai_sources=None, has_aio=False) -> dict:
     """The SERP as the model reads it. Shared by the label and user-needs passes."""
     d = {}
@@ -1018,7 +1027,7 @@ def serp_block(features, top, paa, related, local_pack, ai_overview, ai_sources=
     if top:
         d["top_results"] = [f"{t['d']} — {t['t']}" + (f" :: {t['s'][:140]}" if t.get("s") else "") for t in top]
     if ai_overview:
-        d["ai_overview"] = ai_overview[:AI_OVERVIEW_CHARS]
+        d["ai_overview"] = ai_overview
         if ai_sources:
             d["ai_overview_sources"] = json.loads(ai_sources)
     elif has_aio:
