@@ -149,6 +149,98 @@ def cur():
     return con.cursor()
 
 
+# What each built-in column means, shown when the pointer rests on its heading. A label's meaning
+# comes from the project's taxonomy.json instead, so nothing here names a project.
+FIELD_DESC = {
+    "query": "The search query, as people type it.",
+    "cluster": "Queries whose results share ranking pages form one cluster, named after its highest-volume query.",
+    "role": "primary: the query the cluster is named after, its highest-volume one. secondary: every other query in the cluster.",
+    "low_competition": "Low: a domain registered less than three years ago ranks on page 1 for this query, so a new "
+                       "site got there. Majors, institutions and domains that rank everywhere don't count. "
+                       "Hover a flag for the domains.",
+    "cluster_low_competition": "Yes when any query in this query's cluster is low competition.",
+    "low_competition_vetted": "Low competition, and the new domain behind the flag was confirmed as a real site.",
+    "low_competition_domains": "The new domains behind the low-competition flag.",
+    "motivation": "The outcome the searcher is after: the reason they would act at all. A cluster can have several, "
+                  "the one its results page serves most first.",
+    "nudge": "What makes the searcher look now rather than later: a realisation, a habit or a rule they set themselves.",
+    "friction": "Something in the way of the searcher acting on their motivation.",
+    "task": "The action the searcher wants to take with this search, worded without its subject, such as "
+            "finding out what something costs.",
+    "status": "active: kept. proposed cut: suggested for removal, not yet confirmed. cut: removed in cleaning; "
+              "Cut reason says why.",
+    "cut_reason": "Why the query was removed in cleaning.",
+    "sources": "Where the query was found. Several sources are joined with +.",
+    "seeds": "The seed phrase or phrases the query was found from.",
+    "volume": "Average Google searches a month, from the keyword source. Blank when the source gave no figure.",
+    "kd": "Keyword difficulty from the keyword source, 0 to 100: how hard it is to reach the top 10. Higher is harder.",
+    "cpc": "What advertisers pay for a click on this query, from the keyword source.",
+    "cluster_size": "How many queries are in this query's cluster.",
+    "serp": "✓ when this query's Google results have been fetched. Hover a tick for the top domains, "
+            "SERP features and People also ask.",
+    "serp_fetched": "Yes when this query's Google results have been fetched.",
+    "top_domains": "The domains of the top five organic results, in order.",
+    "serp_features": "The special blocks on the results page, such as an AI Overview, People also ask or a local pack.",
+    "ai_overview_text": "The full text of Google's AI Overview for this query.",
+    "ai_overview_sources": "The pages the AI Overview cites.",
+    "people_also_ask": "The questions in the results page's People also ask box.",
+    "related_searches": "The related searches Google lists below the results.",
+    "ai_overview": "Yes when the results page shows an AI Overview.",
+    "local_pack": "Yes when the results page shows a local pack: the map with a short list of businesses.",
+    "paa_count": "How many questions the People also ask box shows.",
+    "ads_count": "How many ads the results page shows.",
+    "location_class": "What kind of place the query names. national: none. us matched: a US place, county or state "
+                      "found in the place table. us region: a region such as the Midwest. foreign: outside the US. "
+                      "unresolved: a place that could not be found.",
+    "place": "The place name as it is written in the query.",
+    "city": "The city the place named in the query was matched to.",
+    "state": "The US state of the place named in the query.",
+    "county": "The county of the place named in the query.",
+    "metro": "The metro area of the place named in the query, or its state when it has none. "
+             "Hover a value for the place as written and how it was matched.",
+    "city_population": "Population of the matched city, from the place table.",
+    "metro_population": "Population of the matched metro area, from the place table.",
+    "geo_match": "How the place was matched. name state: its name and state are both in the query. unique name: "
+                 "only one US place has that name. county or state: the query names one. largest same name, "
+                 "largest same county: a guess, the largest of several places with that name.",
+    "site": "A site ranking in the top 10 for at least one query in what is filtered.",
+}
+# the columns of a grouped view, where each row is many queries
+AGG_DESC = {
+    "n": "How many queries are in this row. Where a query carries several values, it counts under each.",
+    "volume": "Total Google searches a month of the queries in this row.",
+    "share": "This row's share of the searches a month across every row of this view.",
+    "clusters": "How many different clusters the queries in this row belong to.",
+    "kd": "The median keyword difficulty of the queries in this row.",
+    "cpc": "The average cost per click of the queries in this row.",
+    "serps": "How many queries in this row have their Google results fetched.",
+    "low_competition": "How many queries in this row are low competition: a domain under three years old ranks on page 1.",
+    "low_competition_pct": "Low-competition queries as a share of this row's queries whose results were checked.",
+    "top_query": "The highest-volume query in this row.",
+}
+SITE_DESC = {
+    "n": "How many of the filtered queries this site ranks in the top 10 for.",
+    "clusters": "How many different clusters those queries belong to.",
+    "position": "The site's average position across those queries, counting the top 10 only.",
+    "volume": "Total Google searches a month of those queries.",
+    "age": "How old the site's domain is, in years, where known.",
+    "top_query": "The highest-volume query the site ranks for.",
+}
+
+
+def label_desc(f: dict) -> str:
+    """A label's meaning, from the taxonomy: its description, then what each value means when there are few."""
+    text = (f.get("description") or "").strip()
+    vals = [v for v in f.get("values", []) if v]
+    named = [v for v in vals if isinstance(v, dict) and v.get("description")]
+    if vals and len(vals) <= 6 and len(named) == len(vals):
+        text += "".join(f"\n• {str(v['value']).replace('_', ' ')}: {v['description'].strip()}" for v in vals)
+    elif vals:
+        names = [str(v["value"] if isinstance(v, dict) else v).replace("_", " ") for v in vals]
+        text += ("\n" if text else "") + "Values: " + ", ".join(names) + "."
+    return text.strip()
+
+
 S: dict = {}          # the schema in force, rebuilt on every load
 LOCK = threading.RLock()                       # guards loading and the grouped-result cache
 GROUPED: OrderedDict = OrderedDict()           # (view, where, args) -> table holding that grouped result
@@ -419,7 +511,16 @@ def _load() -> None:
         if kind and geo:
             view_maps[key] = kind
 
+    descs = dict(FIELD_DESC)
+    for f in label_fields:
+        if f.get("sub_of"):
+            parent = next((x for x in label_fields if x["key"] == f["sub_of"]), {})
+            descs[f["key"]] = f"The narrower subject within the {parent.get('label', 'category').lower()}."
+        else:
+            descs[f["key"]] = label_desc(f)
+
     schema = dict(
+        descs=descs,
         long_text=long_text, values=values, default_columns=default_columns,
         total=con.execute("SELECT count(*) FROM rows").fetchone()[0],
         view_maps=view_maps, view_groups=view_groups, view_sources=view_sources, tree_field=tree_field,
@@ -618,11 +719,16 @@ def group_aggregates(group: str) -> list:
 
 def column_specs(group: str) -> list:
     """What the table needs to know about each column of a view, before any row arrives."""
+    d = S["descs"]
     if not group:
         return [{"key": key, "label": label, "fmt": fmt, "default": key in S["default_columns"], "id": key == "query",
-                 **({"tip": f"{key}__tip"} if tip else {})} for key, label, _, fmt, tip in S["query_columns"]]
-    return [{"key": alias, "label": label, "fmt": "text", "default": True, "id": True} for _, alias, label in S["view_map"][group]] + \
-           [{"key": key, "label": label, "fmt": fmt, "default": True, "id": False, **({"tip": f"{key}__tip"} if tip else {})}
+                 "desc": d.get(key, ""), **({"tip": f"{key}__tip"} if tip else {})}
+                for key, label, _, fmt, tip in S["query_columns"]]
+    agg_desc = SITE_DESC if group == "site" else AGG_DESC
+    return [{"key": alias, "label": label, "fmt": "text", "default": True, "id": True, "desc": d.get(alias, "")}
+            for _, alias, label in S["view_map"][group]] + \
+           [{"key": key, "label": label, "fmt": fmt, "default": True, "id": False, "desc": agg_desc.get(key, ""),
+             **({"tip": f"{key}__tip"} if tip else {})}
             for key, label, _, fmt, tip in group_aggregates(group)]
 
 
@@ -728,7 +834,7 @@ def grouped_page(c, group: str, where: str, args: list, gwhere: str, gargs: list
 def get_schema():
     fields = []
     for key, label, _, kind in S["fields"]:
-        f = {"key": key, "label": label, "type": kind}
+        f = {"key": key, "label": label, "type": kind, "desc": S["descs"].get(key, "")}
         if kind == "enum":
             f["values"], f["more"] = S["values"][key]
         fields.append(f)
