@@ -1185,7 +1185,7 @@
       var v = s.fmt === "kd" ? (s.value == null ? "—" : String(s.value)) : fmt(s.value, s.fmt);
       return '<span class="s"><b>' + v + "</b> " + esc(s.label) + "</span>";
     }).join("");
-    if (!isView()) drawHeadline(d);
+    if (!isView()) el("headline").innerHTML = "";     // the bar above already says it: no sentence repeating it
   }
 
   var grid = null, gridFor = null;       // the AG Grid in the page, and the view it was built for
@@ -1520,17 +1520,6 @@
 
   // ---------- headline ----------
   // One sentence for what the ranking says, when the view is ranked by volume.
-  function drawHeadline(d) {
-    // the query list: say what is on screen, with the number worth noticing in bold
-    var box = el("headline"), sm = {};
-    box.innerHTML = "";
-    d.summary.forEach(function (x) { sm[x.label] = x.value; });
-    if (sm["queries"] == null) return;
-    var low = sm["low competition"] || 0;
-    box.innerHTML = "<b>" + fmtN(sm["queries"]) + "</b> queries, " + fmtV(sm["searches / mo"]) + " searches a month" +
-      (sm["SERPs fetched"] ? ". <b>" + fmtN(low) + "</b> " + (low === 1 ? "is" : "are") + " low competition (" +
-        fmtN(sm["low-competition clusters"] || 0) + " clusters)." : ".");
-  }
   // d: the first block of a grouped view
   function drawViewHeadline(d) {
     var box = el("headline"), idx = {}, show = d.columns.filter(function (c) { return !c.hidden; });
