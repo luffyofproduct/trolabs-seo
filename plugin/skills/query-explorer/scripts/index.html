@@ -40,14 +40,7 @@
   header .sub { font-size: 12.5px; color: var(--muted); }
   header .spacer { margin-left: auto; }
 
-  .modes { display: flex; gap: 6px; }
-  .mode {
-    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
-    padding: 6px 12px; border-radius: 6px; border: 1px solid var(--baseline);
-    background: transparent; color: var(--ink-2);
-  }
-  .mode[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .mode:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible {
+  button:focus-visible, select:focus-visible, input:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 1px;
   }
 
@@ -58,7 +51,6 @@
     padding: 12px 20px; background: var(--surface); border-bottom: 1px solid var(--ring);
     display: flex; flex-direction: column; gap: 10px;
   }
-  .fbar-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
   .seg { display: inline-flex; border: 1px solid var(--baseline); border-radius: 6px; overflow: hidden; }
   .seg button {
     font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
@@ -67,7 +59,6 @@
   .seg button[aria-pressed="true"] { background: var(--accent); color: #fff; }
   .seg button + button { border-left: 1px solid var(--baseline); }
 
-  .rules { display: flex; flex-direction: column; gap: 7px; }
   .rule {
     display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
     padding: 7px 8px; border: 1px solid var(--ring); border-radius: 7px; background: var(--plane);
@@ -102,7 +93,6 @@
   }
   .rule .rm:hover { color: var(--ink); background: var(--grid); }
 
-  .fbar-actions { display: flex; gap: 8px; align-items: center; }
   .link {
     font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
     background: none; border: none; color: var(--accent-ink); padding: 4px 2px;
@@ -228,8 +218,6 @@
   /* low competition is the thing to spot: the only filled colour in a row */
   .flag { font-size: 11.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; white-space: nowrap;
           background: var(--accent); color: #fff; }
-  .modes { flex-wrap: wrap; row-gap: 6px; align-items: center; }
-  .modes .gap { width: 1px; height: 20px; background: var(--baseline); margin: 0 6px; }
   .dists-toggle { margin: 0; padding: 6px 20px 0; }
   .dists[hidden] { display: none; }
   .mapcap { font-size: 12px; color: var(--muted); margin: 0 0 10px; max-width: 880px; }
@@ -269,13 +257,6 @@
   .tmore { margin: 2px 0 8px 68px; font-size: 12px; color: var(--muted); }
   .tkids[hidden] { display: none; }
 
-  .quick { display: inline-flex; gap: 6px; }
-  .quick button {
-    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; padding: 5px 12px;
-    border-radius: 99px; border: 1px solid var(--baseline); background: transparent; color: var(--ink-2);
-  }
-  .quick button:hover { border-color: var(--accent); color: var(--accent-ink); }
-  .quick button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
   .ydtip { cursor: help; border-bottom: 1px dotted currentColor; }
   .copybtn {
     background: none; border: 1px solid var(--line, #ccc); border-radius: 4px;
@@ -363,6 +344,78 @@
   .dd-opt[aria-selected="true"] .tick { visibility: visible; }
   .dd-empty, .dd-more { padding: 10px 9px; color: var(--muted); }
   .dd-more { padding: 6px 9px 4px; font-size: 11.5px; border-top: 1px solid var(--grid); margin-top: 4px; }
+
+  /* ---- views: a few tabs, the rest in one menu ---- */
+  header { align-items: center; padding: 10px 20px; }
+  .iconbtn {
+    display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
+    border: none; border-radius: 6px; background: none; color: var(--muted); cursor: pointer;
+  }
+  .iconbtn:hover { background: var(--grid); color: var(--ink); }
+  .iconbtn.busy svg { animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .iconbtn.busy svg { animation: none; } }
+  .modes { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .tabs { display: inline-flex; border: 1px solid var(--baseline); border-radius: 7px; overflow: hidden; }
+  .tabs button {
+    font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer;
+    padding: 5px 13px; border: none; background: transparent; color: var(--ink-2);
+  }
+  .tabs button + button { border-left: 1px solid var(--baseline); }
+  .tabs button:hover { color: var(--ink); }
+  .tabs button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+  .viewpick { max-width: 340px; height: 30px; font-weight: 600; }
+  .viewpick .pre { color: var(--muted); font-weight: 400; }
+  .viewpick.on { border-color: var(--accent); background: var(--wash); color: var(--accent-ink); }
+  .viewpick.on .pre { color: var(--accent-ink); opacity: .75; }
+  .dd-sec {
+    font-size: 10.5px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--muted); padding: 9px 9px 3px;
+  }
+  .dd-sec:first-child { padding-top: 3px; }
+
+  /* ---- filters: one line of chips; a rule is edited in a popover ---- */
+  .fbar { padding: 8px 20px; gap: 0; }
+  .chips { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 30px; }
+  .fchip {
+    display: inline-flex; align-items: center; height: 28px; max-width: 460px;
+    border: 1px solid var(--baseline); border-radius: 99px; background: var(--surface);
+    font-size: 12.5px; color: var(--ink-2);
+  }
+  .fchip:hover, .fchip.open { border-color: var(--accent); }
+  .fchip.open { box-shadow: 0 0 0 3px rgba(42,120,214,0.15); }
+  .fchip.draft { border-style: dashed; }
+  .fchip .edit {
+    font: inherit; color: inherit; background: none; border: none; cursor: pointer;
+    height: 100%; padding: 0 3px 0 11px; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .fchip .edit b { color: var(--ink); font-weight: 600; }
+  .fchip .x {
+    flex: none; width: 20px; height: 20px; margin: 0 4px 0 1px; padding: 0; border: none; border-radius: 99px;
+    background: none; color: var(--muted); font-size: 14px; line-height: 1; cursor: pointer;
+  }
+  .fchip .x:hover { background: var(--grid); color: var(--ink); }
+  .matchpick { height: 28px; font-size: 12.5px; min-width: 0; padding: 0 6px 0 9px; color: var(--ink-2); }
+  .chips .hint { margin-left: 2px; }
+  .pop.ruleed { padding: 10px; max-width: min(760px, calc(100vw - 16px)); }
+  .ruleed .rule { border: none; padding: 0; background: none; flex-wrap: wrap; }
+  .addmenu { width: 300px; }
+  .addmenu .dd-opt .desc { display: none; }
+
+  /* a column heading with a definition: a faint dotted line says "hover me" */
+  .ag-header-cell.has-desc .ag-header-cell-text {
+    text-decoration: underline dotted var(--baseline); text-underline-offset: 4px; text-decoration-thickness: 1px;
+  }
+  body .ag-tooltip.desc-tip { white-space: normal; }
+  .desc-tip .v { margin-top: 5px; padding-left: 9px; border-left: 2px solid rgba(255,255,255,.25); }
+  .desc-tip .v b { font-weight: 700; }
+  .desc-tip .more { margin-top: 5px; color: rgba(255,255,255,.75); }
+  body .ag-tooltip {
+    max-width: 360px; white-space: pre-line; padding: 8px 11px; border-radius: 7px; border: none;
+    background: var(--ink); color: #fff; font: 12.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+    box-shadow: 0 4px 16px rgba(0,0,0,.22);
+  }
 </style>
 </head>
 <body>
@@ -370,27 +423,18 @@
 <header>
   <h1 id="title">Query Explorer</h1>
   <span class="sub" id="hdrCount">loading…</span>
-  <button class="link" type="button" id="reload" title="Pick up data the pipeline has written since the app started">Reload data</button>
+  <button class="iconbtn" type="button" id="reload" aria-label="Reload data"
+          title="Reload data: pick up what the pipeline has written since the app started">
+    <svg width="15" height="15" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.5 8a5.5 5.5 0 1 1-1.6-3.9M13.5 2.5v3h-3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+  </button>
   <div class="spacer"></div>
-  <div class="modes" id="modes"></div>
+  <nav class="modes" id="modes" aria-label="Views"></nav>
 </header>
 
 <main>
   <div class="content">
     <div class="fbar">
-      <div class="fbar-top">
-        <div class="seg" role="group" aria-label="Rule matching">
-          <button type="button" id="mAll" aria-pressed="true">All rules</button>
-          <button type="button" id="mAny" aria-pressed="false">Any rule</button>
-        </div>
-        <div class="fbar-actions">
-          <button class="link" type="button" id="addRule">+ Add filter</button>
-          <button class="link" type="button" id="clearRules">Clear all</button>
-        </div>
-        <span class="quick" id="quick"></span>
-        <span class="hint" id="ruleHint"></span>
-      </div>
-      <div class="rules" id="rules"></div>
+      <div class="chips" id="rules" role="group" aria-label="Filters"></div>
     </div>
     <div class="bar">
       <span id="summary" style="display:contents"></span>
@@ -648,11 +692,152 @@
     return (v == null || v === "") ? DASH : esc(nice(v));
   }
 
+  // ---------- popovers ----------
+  // One at a time: a rule being edited, the add-filter menu or the view menu.
+  var CHEVRON = '<svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">' +
+    '<path d="M2.5 4.5 6 8l3.5-3.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  var pop = null;      // {box, anchor, away, ruleId?, onClose?}
+  function closePop(refocus) {
+    if (!pop) return;
+    var p = pop; pop = null;
+    p.box.remove();
+    document.removeEventListener("mousedown", p.away, true);
+    if (p.anchor) {
+      p.anchor.setAttribute("aria-expanded", "false");
+      var ch = p.anchor.closest(".fchip");
+      if (ch) ch.classList.remove("open");
+    }
+    if (p.onClose) p.onClose();
+    if (refocus && p.anchor && document.body.contains(p.anchor)) p.anchor.focus();
+  }
+  function placePop(box, anchor) {
+    var r = anchor.getBoundingClientRect(), w = box.offsetWidth, h = box.offsetHeight;
+    var below = window.innerHeight - r.bottom - 10;
+    box.style.left = Math.max(8, Math.min(r.left, window.innerWidth - w - 8)) + "px";
+    box.style.top = (h > below && r.top > below ? Math.max(8, r.top - h - 6) : r.bottom + 6) + "px";
+  }
+  function openPop(anchor, box, extra) {
+    closePop();
+    box.classList.add("dd-menu", "pop");
+    box.tabIndex = -1;
+    document.body.appendChild(box);
+    placePop(box, anchor);
+    anchor.setAttribute("aria-expanded", "true");
+    var away = function (e) {
+      if (box.contains(e.target) || anchor.contains(e.target)) return;
+      if (e.target.closest && e.target.closest(".dd-menu")) return;     // a dropdown opened from inside it
+      closePop();
+    };
+    document.addEventListener("mousedown", away, true);
+    box.addEventListener("keydown", function (e) { if (e.key === "Escape") { e.preventDefault(); closePop(true); } });
+    pop = Object.assign({ box: box, anchor: anchor, away: away }, extra || {});
+  }
+  window.addEventListener("resize", function () { closePop(); });
+  document.addEventListener("scroll", function (e) {
+    var t = e.target && e.target.nodeType === 1 ? e.target : null;
+    if (pop && !(t && (pop.box.contains(t) || t.closest(".dd-menu")))) closePop();
+  }, true);
+
+  // A list to pick one thing from, in a popover. items: {section: "Heading"} or {label, pick, on, title}.
+  function listMenu(anchor, items, cls, placeholder) {
+    var box = document.createElement("div");
+    box.className = cls || "";
+    box.setAttribute("role", "dialog");
+    box.style.minWidth = Math.max(220, anchor.getBoundingClientRect().width) + "px";
+    var search = null;
+    if (items.filter(function (i) { return i.pick; }).length > 8) {
+      search = document.createElement("input");
+      search.className = "dd-search"; search.type = "text"; search.placeholder = placeholder || "Search…";
+      search.setAttribute("aria-label", search.placeholder);
+      box.appendChild(search);
+    }
+    var list = document.createElement("div");
+    list.className = "dd-list"; list.setAttribute("role", "listbox");
+    list.style.maxHeight = "min(440px, 62vh)";
+    box.appendChild(list);
+    var shown = [], active = -1;
+    function setActive(i) {
+      if (!shown.length) { active = -1; return; }
+      active = (i + shown.length) % shown.length;
+      shown.forEach(function (n, j) { n.classList.toggle("active", j === active); });
+      shown[active].scrollIntoView({ block: "nearest" });
+    }
+    function draw(q) {
+      q = (q || "").trim().toLowerCase();
+      list.innerHTML = ""; shown = [];
+      var sec = "", printed = true;
+      items.forEach(function (it) {
+        if (!it.pick) { sec = it.section; printed = false; return; }
+        if (q && it.label.toLowerCase().indexOf(q) < 0 && sec.toLowerCase().indexOf(q) < 0) return;
+        if (!printed) {
+          var h = document.createElement("div");
+          h.className = "dd-sec"; h.textContent = sec;
+          list.appendChild(h); printed = true;
+        }
+        var n = document.createElement("div");
+        n.className = "dd-opt"; n.setAttribute("role", "option");
+        n.setAttribute("aria-selected", String(!!it.on));
+        if (it.title) n.title = it.title;
+        var t = document.createElement("span"); t.textContent = it.label;
+        var tick = document.createElement("span"); tick.className = "tick"; tick.textContent = "✓";
+        n.appendChild(t); n.appendChild(tick);
+        n.addEventListener("mousemove", function () { setActive(shown.indexOf(n)); });
+        n.addEventListener("click", function () { closePop(); it.pick(); });
+        list.appendChild(n); shown.push(n);
+      });
+      if (!shown.length) {
+        var e = document.createElement("div");
+        e.className = "dd-empty"; e.textContent = "No matches";
+        list.appendChild(e);
+      }
+      var cur = shown.findIndex(function (n) { return n.getAttribute("aria-selected") === "true"; });
+      setActive(q ? 0 : Math.max(cur, 0));
+    }
+    draw("");
+    box.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowDown") { e.preventDefault(); setActive(active + 1); }
+      else if (e.key === "ArrowUp") { e.preventDefault(); setActive(active - 1); }
+      else if (e.key === "Enter") { e.preventDefault(); if (active >= 0) shown[active].click(); }
+    });
+    if (search) search.addEventListener("input", function () { draw(search.value); });
+    openPop(anchor, box);
+    (search || box).focus();
+    if (shown[active]) shown[active].scrollIntoView({ block: "nearest" });
+  }
+
   // ---------- rule builder ----------
-  function addRule() {
-    var f = FIELDS[1] || FIELDS[0];
-    rules.push({ id: nextId++, field: f.key, op: OPS[f.type][0][0], value: "" });
-    drawRules();
+  // Each rule is a chip that says what it does. Clicking it opens the rule in a popover to change it.
+  var QUICK = [];
+  var sameAs = function (q) {
+    return function (r) { return r.field === q.field && r.op === q.op && String(r.value || "") === String(q.value || ""); };
+  };
+  function isActive(r) {
+    if (NOVALUE[r.op]) return true;
+    if (r.op === "between") return Array.isArray(r.value) && r.value[0] !== "" && r.value[1] !== "" &&
+                                   r.value[0] != null && r.value[1] != null;
+    if (Array.isArray(r.value)) return r.value.length > 0;
+    return r.value !== "" && r.value != null;
+  }
+  var OPWORD = { contains: "contains", not_contains: "doesn't contain", is: "is", is_not: "is not",
+    starts_with: "starts with", ends_with: "ends with", regex: "matches", not_regex: "doesn't match",
+    is_empty: "is empty", is_not_empty: "is not empty", is_any_of: "is any of", is_none_of: "is none of",
+    gte: "≥", lte: "≤", eq: "=", neq: "≠", gt: ">", lt: "<", between: "between" };
+  function chipHtml(r) {
+    var q = QUICK.filter(function (x) { return sameAs(x)(r); })[0];
+    if (q) return "<b>" + esc(q.label) + "</b>";
+    var f = byKey[r.field], name = "<b>" + esc(f ? f.label : r.field) + "</b>";
+    if (r.op === "is_true") return name;
+    if (r.op === "is_false") return name + ": no";
+    var word = OPWORD[r.op] || r.op;
+    if (NOVALUE[r.op]) return name + " " + word;
+    if (!isActive(r)) return name + " " + word + " …";
+    var v = r.value;
+    if (r.op === "between") return name + " between " + esc(v[0]) + " and " + esc(v[1]);
+    if (Array.isArray(v)) {
+      return name + " " + word + " " + v.slice(0, 2).map(function (x) { return esc(nice(x)); }).join(", ") +
+             (v.length > 2 ? " +" + (v.length - 2) : "");
+    }
+    return name + " " + word + " " + (f && f.type === "text" ? "“" + esc(v) + "”" : esc(nice(v)));
   }
 
   function opt(parent, value, text, selected) {
@@ -662,159 +847,225 @@
     parent.appendChild(o);
   }
 
-  function drawRules() {
+  function drawRules() { drawChips(); refreshEditor(); }
+
+  function drawChips() {
     var box = el("rules");
     box.innerHTML = "";
-    rules.forEach(function (r, i) {
-      var f = byKey[r.field];
-      var row = document.createElement("div");
-      row.className = "rule";
-
-      var join = document.createElement("span");
-      join.className = "joiner";
-      join.textContent = i === 0 ? "Where" : (match === "any" ? "or" : "and");
-      row.appendChild(join);
-
-      var fs = document.createElement("select");
-      fs.className = "field";
-      FIELDS.forEach(function (ff) { opt(fs, ff.key, ff.label, ff.key === r.field); });
-      fs.addEventListener("change", function () {
-        r.field = fs.value;
-        r.op = OPS[byKey[r.field].type][0][0];
-        r.value = "";
+    if (rules.length > 1) {                     // with one rule, all and any are the same thing
+      var ms = document.createElement("select");
+      ms.className = "matchpick";
+      ms.setAttribute("aria-label", "How the filters combine");
+      opt(ms, "all", "Match all", match === "all");
+      opt(ms, "any", "Match any", match === "any");
+      ms.addEventListener("change", function () { match = ms.value; drawRules(); apply(); });
+      box.appendChild(ms);
+    }
+    rules.forEach(function (r) {
+      var chip = document.createElement("span");
+      chip.className = "fchip" + (isActive(r) ? "" : " draft");
+      var b = document.createElement("button");
+      b.type = "button"; b.className = "edit"; b.innerHTML = chipHtml(r);
+      b.dataset.rule = r.id;
+      b.title = b.textContent + " (click to change)";
+      b.setAttribute("aria-haspopup", "dialog"); b.setAttribute("aria-expanded", "false");
+      b.addEventListener("click", function () { if (pop && pop.ruleId === r.id) closePop(); else editRule(r); });
+      var x = document.createElement("button");
+      x.type = "button"; x.className = "x"; x.textContent = "×";
+      x.title = "Remove filter"; x.setAttribute("aria-label", "Remove filter: " + b.textContent);
+      x.addEventListener("click", function () {
+        if (pop && pop.ruleId === r.id) closePop();
+        rules = rules.filter(function (o) { return o.id !== r.id; });
         drawRules(); apply();
       });
-      row.appendChild(fs);
-
-      var os = document.createElement("select");
-      os.className = "op";
-      OPS[f.type].forEach(function (p) { opt(os, p[0], p[1], p[0] === r.op); });
-      os.addEventListener("change", function () {
-        var was = isMulti(r.op);
-        r.op = os.value;
-        if (isMulti(r.op) && !was) r.value = r.value ? [r.value] : [];
-        else if (!isMulti(r.op) && was) r.value = "";
-        else if (r.op === "between" && !Array.isArray(r.value)) r.value = ["", ""];
-        else if (r.op !== "between" && Array.isArray(r.value) && !isMulti(r.op)) r.value = "";
-        drawRules(); apply();
-      });
-      row.appendChild(os);
-
-      if (!NOVALUE[r.op]) {
-        if (r.op === "between") {
-          [0, 1].forEach(function (n) {
-            var inp = document.createElement("input");
-            inp.className = "val small"; inp.type = "number";
-            inp.placeholder = n === 0 ? "min" : "max";
-            inp.value = (Array.isArray(r.value) ? r.value[n] : "") || "";
-            inp.addEventListener("input", function () {
-              if (!Array.isArray(r.value)) r.value = ["", ""];
-              r.value[n] = inp.value;
-              apply();
-            });
-            row.appendChild(inp);
-            if (n === 0) {
-              var and = document.createElement("span");
-              and.className = "joiner"; and.style.minWidth = "0"; and.textContent = "and";
-              row.appendChild(and);
-            }
-          });
-        } else if (isMulti(r.op)) {
-          var wrap = document.createElement("div");
-          wrap.className = "multi";
-          (r.value || []).forEach(function (v, vi) {
-            var chip = document.createElement("span");
-            chip.className = "chip";
-            chip.appendChild(document.createTextNode(nice(v)));
-            var x = document.createElement("button");
-            x.type = "button"; x.textContent = "×"; x.title = "Remove";
-            x.addEventListener("click", function () { r.value.splice(vi, 1); drawRules(); apply(); });
-            chip.appendChild(x);
-            wrap.appendChild(chip);
-          });
-          var pick = document.createElement("select");
-          opt(pick, "", "+ add value");
-          if (f.more) pick.dataset.remote = "/api/values?field=" + encodeURIComponent(f.key);
-          (f.values || []).forEach(function (v) {
-            if ((r.value || []).indexOf(v) < 0) opt(pick, v, nice(v));
-          });
-          pick.addEventListener("change", function () {
-            if (!pick.value) return;
-            if (!Array.isArray(r.value)) r.value = [];
-            r.value.push(pick.value);
-            drawRules(); apply();
-          });
-          wrap.appendChild(pick);
-          row.appendChild(wrap);
-        } else if (f.type === "enum") {
-          var sel = document.createElement("select");
-          sel.className = "val";
-          opt(sel, "", "Select value…");
-          f.values.forEach(function (v) { opt(sel, v, nice(v), v === r.value); });
-          if (r.value && f.values.indexOf(r.value) < 0) opt(sel, r.value, nice(r.value), true);
-          if (f.more) sel.dataset.remote = "/api/values?field=" + encodeURIComponent(f.key);
-          sel.addEventListener("change", function () { r.value = sel.value; apply(); });
-          row.appendChild(sel);
-        } else {
-          var inp2 = document.createElement("input");
-          inp2.className = "val";
-          inp2.type = f.type === "num" ? "number" : "text";
-          inp2.placeholder = f.type === "num" ? "Enter number" : "Enter value";
-          inp2.value = r.value || "";
-          var t;
-          inp2.addEventListener("input", function () {
-            r.value = inp2.value;
-            clearTimeout(t); t = setTimeout(apply, 250);
-          });
-          row.appendChild(inp2);
-        }
-      }
-
-      var rm = document.createElement("button");
-      rm.className = "rm"; rm.type = "button"; rm.title = "Remove filter"; rm.textContent = "×";
-      rm.addEventListener("click", function () {
-        rules = rules.filter(function (x) { return x.id !== r.id; });
-        drawRules(); apply();
-      });
-      row.appendChild(rm);
-      box.appendChild(row);
+      chip.appendChild(b); chip.appendChild(x);
+      box.appendChild(chip);
+      if (pop && pop.ruleId === r.id) { pop.anchor = b; b.setAttribute("aria-expanded", "true"); chip.classList.add("open"); }
     });
-
+    var add = document.createElement("button");
+    add.type = "button"; add.className = "link"; add.id = "addRule"; add.textContent = "+ Filter";
+    add.setAttribute("aria-haspopup", "dialog"); add.setAttribute("aria-expanded", "false");
+    add.addEventListener("click", function () { if (pop && pop.anchor === add) closePop(); else addMenu(); });
+    box.appendChild(add);
+    if (rules.length) {
+      var clr = document.createElement("button");
+      clr.type = "button"; clr.className = "link"; clr.textContent = "Clear all";
+      clr.style.color = "var(--muted)";
+      clr.addEventListener("click", function () { closePop(); rules = []; drawRules(); apply(); });
+      box.appendChild(clr);
+    } else {
+      var hint = document.createElement("span");
+      hint.className = "hint"; hint.textContent = "No filters: showing every query";
+      box.appendChild(hint);
+    }
     enhanceSelects(box);
-    drawQuick();
-
-    el("ruleHint").textContent = rules.length
-      ? rules.length + (rules.length === 1 ? " filter" : " filters") + " · matching " + (match === "any" ? "any" : "all")
-      : "No filters — showing every query";
   }
 
-  // one-click toggles: each adds or removes an "is true" rule for its field
-  var QUICK = [];
-  function drawQuick() {
-    var box = el("quick");
-    box.innerHTML = "";
-    QUICK.forEach(function (q) {
-      var same = function (r) { return r.field === q.field && r.op === q.op && String(r.value || "") === String(q.value || ""); };
-      var on = rules.some(same);
-      var b = document.createElement("button");
-      b.type = "button"; b.textContent = q.label;
-      b.setAttribute("aria-pressed", String(on));
-      b.addEventListener("click", function () {
-        if (on) rules = rules.filter(function (r) { return !same(r); });
-        else rules.push({ id: nextId++, field: q.field, op: q.op, value: q.value });
-        drawRules(); apply();
+  function editRule(r) {
+    closePop();                                 // closing another popover may redraw the chips
+    var anchor = document.querySelector('[data-rule="' + r.id + '"]');
+    if (!anchor) return;
+    var box = document.createElement("div");
+    box.className = "ruleed";
+    box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Change filter");
+    openPop(anchor, box, { ruleId: r.id, onClose: function () {
+      // a filter closed without a value was never applied: it goes
+      if (!isActive(r) && rules.indexOf(r) >= 0) { rules = rules.filter(function (o) { return o !== r; }); drawChips(); }
+    } });
+    anchor.closest(".fchip").classList.add("open");
+    refreshEditor();
+    var first = box.querySelector("input.val") || box.querySelector(".dd.val, .multi .dd") || box.querySelector(".dd");
+    if (first) first.focus();
+  }
+
+  function refreshEditor() {
+    if (!pop || pop.ruleId == null) return;
+    var r = rules.filter(function (o) { return o.id === pop.ruleId; })[0];
+    if (!r) { pop.onClose = null; closePop(); return; }
+    pop.box.innerHTML = "";
+    pop.box.appendChild(ruleRow(r));
+    enhanceSelects(pop.box);
+    placePop(pop.box, pop.anchor);
+  }
+
+  function addMenu() {
+    closePop();
+    var anchor = el("addRule"), items = [];
+    if (QUICK.length) {
+      items.push({ section: "Quick filters" });
+      QUICK.forEach(function (q) {
+        var on = rules.some(sameAs(q));
+        items.push({ label: q.label, on: on, title: (byKey[q.field] || {}).desc || "", pick: function () {
+          if (on) rules = rules.filter(function (r) { return !sameAs(q)(r); });
+          else rules.push({ id: nextId++, field: q.field, op: q.op, value: q.value });
+          drawRules(); apply();
+        } });
       });
-      box.appendChild(b);
+    }
+    items.push({ section: "Filter by a field" });
+    FIELDS.forEach(function (f) {
+      items.push({ label: f.label, title: f.desc || "", pick: function () {
+        var r = { id: nextId++, field: f.key, op: OPS[f.type][0][0], value: "" };
+        rules.push(r);
+        drawChips();
+        if (isActive(r)) apply();               // a yes/no field needs no value
+        editRule(r);
+      } });
     });
+    listMenu(anchor, items, "addmenu", "Search fields…");
+  }
+
+  // the controls of one rule, shown in its popover
+  function ruleRow(r) {
+    var f = byKey[r.field];
+    var row = document.createElement("div");
+    row.className = "rule";
+
+    var fs = document.createElement("select");
+    fs.className = "field";
+    FIELDS.forEach(function (ff) { opt(fs, ff.key, ff.label, ff.key === r.field); });
+    fs.addEventListener("change", function () {
+      var was = isActive(r);
+      r.field = fs.value;
+      r.op = OPS[byKey[r.field].type][0][0];
+      r.value = "";
+      drawRules();
+      if (was || isActive(r)) apply();
+    });
+    row.appendChild(fs);
+
+    var os = document.createElement("select");
+    os.className = "op";
+    OPS[f.type].forEach(function (p) { opt(os, p[0], p[1], p[0] === r.op); });
+    os.addEventListener("change", function () {
+      var was = isMulti(r.op);
+      r.op = os.value;
+      if (isMulti(r.op) && !was) r.value = r.value ? [r.value] : [];
+      else if (!isMulti(r.op) && was) r.value = "";
+      else if (r.op === "between" && !Array.isArray(r.value)) r.value = ["", ""];
+      else if (r.op !== "between" && Array.isArray(r.value) && !isMulti(r.op)) r.value = "";
+      drawRules(); apply();
+    });
+    row.appendChild(os);
+
+    if (!NOVALUE[r.op]) {
+      if (r.op === "between") {
+        [0, 1].forEach(function (n) {
+          var inp = document.createElement("input");
+          inp.className = "val small"; inp.type = "number";
+          inp.placeholder = n === 0 ? "min" : "max";
+          inp.value = (Array.isArray(r.value) ? r.value[n] : "") || "";
+          var t;
+          inp.addEventListener("input", function () {
+            if (!Array.isArray(r.value)) r.value = ["", ""];
+            r.value[n] = inp.value;
+            drawChips();
+            clearTimeout(t); t = setTimeout(apply, 250);
+          });
+          row.appendChild(inp);
+          if (n === 0) {
+            var and = document.createElement("span");
+            and.className = "joiner"; and.style.minWidth = "0"; and.textContent = "and";
+            row.appendChild(and);
+          }
+        });
+      } else if (isMulti(r.op)) {
+        var wrap = document.createElement("div");
+        wrap.className = "multi";
+        (r.value || []).forEach(function (v, vi) {
+          var chip = document.createElement("span");
+          chip.className = "chip";
+          chip.appendChild(document.createTextNode(nice(v)));
+          var x = document.createElement("button");
+          x.type = "button"; x.textContent = "×"; x.title = "Remove";
+          x.addEventListener("click", function () { r.value.splice(vi, 1); drawRules(); apply(); });
+          chip.appendChild(x);
+          wrap.appendChild(chip);
+        });
+        var pick = document.createElement("select");
+        opt(pick, "", "+ add value");
+        if (f.more) pick.dataset.remote = "/api/values?field=" + encodeURIComponent(f.key);
+        (f.values || []).forEach(function (v) {
+          if ((r.value || []).indexOf(v) < 0) opt(pick, v, nice(v));
+        });
+        pick.addEventListener("change", function () {
+          if (!pick.value) return;
+          if (!Array.isArray(r.value)) r.value = [];
+          r.value.push(pick.value);
+          drawRules(); apply();
+        });
+        wrap.appendChild(pick);
+        row.appendChild(wrap);
+      } else if (f.type === "enum") {
+        var sel = document.createElement("select");
+        sel.className = "val";
+        opt(sel, "", "Select value…");
+        f.values.forEach(function (v) { opt(sel, v, nice(v), v === r.value); });
+        if (r.value && f.values.indexOf(r.value) < 0) opt(sel, r.value, nice(r.value), true);
+        if (f.more) sel.dataset.remote = "/api/values?field=" + encodeURIComponent(f.key);
+        sel.addEventListener("change", function () { r.value = sel.value; drawChips(); apply(); });
+        row.appendChild(sel);
+      } else {
+        var inp2 = document.createElement("input");
+        inp2.className = "val";
+        inp2.type = f.type === "num" ? "number" : "text";
+        inp2.placeholder = f.type === "num" ? "Enter number" : "Enter value";
+        inp2.value = r.value || "";
+        var t2;
+        inp2.addEventListener("input", function () {
+          r.value = inp2.value;
+          drawChips();
+          clearTimeout(t2); t2 = setTimeout(apply, 250);
+        });
+        inp2.addEventListener("keydown", function (e) { if (e.key === "Enter") closePop(true); });
+        row.appendChild(inp2);
+      }
+    }
+    return row;
   }
 
   function activeRules() {
-    return rules.filter(function (r) {
-      if (NOVALUE[r.op]) return true;
-      if (r.op === "between") return Array.isArray(r.value) && r.value[0] !== "" && r.value[1] !== "";
-      if (Array.isArray(r.value)) return r.value.length > 0;
-      return r.value !== "" && r.value != null;
-    }).map(function (r) {
+    return rules.filter(isActive).map(function (r) {
       var v = r.value;
       if (r.op === "between") v = [Number(v[0]), Number(v[1])];
       return { field: r.field, op: r.op, value: v };
@@ -876,6 +1127,7 @@
       var wrap = document.createElement("div");
       var head = document.createElement("div");
       head.className = "dist-head";
+      if (byKey[d.field] && byKey[d.field].desc) head.title = byKey[d.field].desc;
       head.innerHTML = '<span class="t">' + esc(d.label) + '</span><span class="c">' +
         fmtN(d.distinct) + (d.distinct === 1 ? " value" : " values") + "</span>";
       wrap.appendChild(head);
@@ -933,7 +1185,7 @@
       var v = s.fmt === "kd" ? (s.value == null ? "—" : String(s.value)) : fmt(s.value, s.fmt);
       return '<span class="s"><b>' + v + "</b> " + esc(s.label) + "</span>";
     }).join("");
-    if (!isView()) drawHeadline(d);
+    if (!isView()) el("headline").innerHTML = "";     // the bar above already says it: no sentence repeating it
   }
 
   var grid = null, gridFor = null;       // the AG Grid in the page, and the view it was built for
@@ -969,6 +1221,27 @@
   QueryHeader.prototype.getGui = function () { return this.gui; };
   QueryHeader.prototype.refresh = function () { return true; };
 
+  // A column's definition on hover: one paragraph, then a line per value with its name in bold.
+  function DescTip() {}
+  DescTip.prototype.init = function (p) {
+    var box = document.createElement("div");
+    box.className = "ag-tooltip desc-tip";
+    String(p.value || "").split("\n").forEach(function (line, i) {
+      var m = /^• ([^:]+): (.*)$/.exec(line), row = document.createElement("div");
+      if (m) {
+        row.className = "v";
+        var b = document.createElement("b"); b.textContent = m[1];
+        row.appendChild(b); row.appendChild(document.createTextNode(" " + m[2]));
+      } else {
+        row.textContent = line;
+        if (i) row.className = "more";
+      }
+      box.appendChild(row);
+    });
+    this.gui = box;
+  };
+  DescTip.prototype.getGui = function () { return this.gui; };
+
   function columnDefs(specs) {
     var bars = isView(), first = true;
     return specs.map(function (c) {
@@ -979,7 +1252,8 @@
         colId: c.key, field: c.key, headerName: c.label, hide: !c.default,
         width: Math.max(num ? (bar ? 180 : 84) : (flag ? 70 : (c.id ? 240 : 126)), Math.round(c.label.length * 8.4) + (c.key === sort ? 72 : 50)),
         cellClass: num ? "num" : (c.fmt === "dim" ? "dim" : ""),
-        headerClass: num ? "ag-right-aligned-header" : "",
+        headerClass: (num ? "ag-right-aligned-header" : "") + (c.desc ? " has-desc" : ""),
+        headerTooltip: c.desc || undefined,      // what the column means, on hover
         cellRenderer: function (p) {
           if (!p.data) return "";
           var s = document.createElement("span");
@@ -1073,9 +1347,10 @@
     grid = agGrid.createGrid(el("grid"), {
       theme: gridTheme(),
       columnDefs: columnDefs(COLUMNS[group]),
-      defaultColDef: { sortable: true, resizable: true, cellDataType: false, sortingOrder: ["desc", "asc"] },
+      defaultColDef: { sortable: true, resizable: true, cellDataType: false, sortingOrder: ["desc", "asc"], tooltipComponent: DescTip },
       suppressFieldDotNotation: true, suppressMultiSort: true, suppressDragLeaveHidesColumns: true,
       suppressNoRowsOverlay: true, enableCellTextSelection: true,
+      tooltipShowDelay: 250, tooltipHideDelay: 30000, tooltipInteraction: true,
       rowSelection: { mode: "multiRow", checkboxes: false, headerCheckbox: false, enableClickSelection: true },
       rowModelType: "infinite", cacheBlockSize: BLOCK, maxBlocksInCache: 20, maxConcurrentDatasourceRequests: 2,
       blockLoadDebounceMillis: 80,             // a drag of the scrollbar asks for where it stops, not for all it passes
@@ -1154,7 +1429,8 @@
     box.appendChild(find); box.appendChild(list); box.appendChild(foot);
     function draw() {
       var q = find.value.trim().toLowerCase(), label = {};
-      COLUMNS[group].forEach(function (c) { label[c.key] = c.label; });
+      var desc = {};
+      COLUMNS[group].forEach(function (c) { label[c.key] = c.label; desc[c.key] = c.desc; });
       list.innerHTML = "";
       grid.getAllGridColumns().forEach(function (col) {
         var id = col.getColId();
@@ -1163,7 +1439,7 @@
         row.className = "dd-opt";
         cb.type = "checkbox"; cb.checked = col.isVisible();
         var t = document.createElement("span");
-        t.textContent = label[id]; t.title = label[id];
+        t.textContent = label[id]; t.title = desc[id] ? label[id] + ": " + desc[id] : label[id];
         lab.appendChild(cb); lab.appendChild(t); row.appendChild(lab);
         cb.addEventListener("change", function () {
           grid.setColumnsVisible([id], cb.checked);
@@ -1244,17 +1520,6 @@
 
   // ---------- headline ----------
   // One sentence for what the ranking says, when the view is ranked by volume.
-  function drawHeadline(d) {
-    // the query list: say what is on screen, with the number worth noticing in bold
-    var box = el("headline"), sm = {};
-    box.innerHTML = "";
-    d.summary.forEach(function (x) { sm[x.label] = x.value; });
-    if (sm["queries"] == null) return;
-    var low = sm["low competition"] || 0;
-    box.innerHTML = "<b>" + fmtN(sm["queries"]) + "</b> queries, " + fmtV(sm["searches / mo"]) + " searches a month" +
-      (sm["SERPs fetched"] ? ". <b>" + fmtN(low) + "</b> " + (low === 1 ? "is" : "are") + " low competition (" +
-        fmtN(sm["low-competition clusters"] || 0) + " clusters)." : ".");
-  }
   // d: the first block of a grouped view
   function drawViewHeadline(d) {
     var box = el("headline"), idx = {}, show = d.columns.filter(function (c) { return !c.hidden; });
@@ -1575,17 +1840,6 @@
   }
 
   // ---------- events ----------
-  el("addRule").addEventListener("click", addRule);
-  el("clearRules").addEventListener("click", function () { rules = []; drawRules(); apply(); });
-  function setMatch(m) {
-    match = m;
-    el("mAll").setAttribute("aria-pressed", String(m === "all"));
-    el("mAny").setAttribute("aria-pressed", String(m === "any"));
-    drawRules(); apply();
-  }
-  el("mAll").addEventListener("click", function () { setMatch("all"); });
-  el("mAny").addEventListener("click", function () { setMatch("any"); });
-
   var searchTimer;
   el("search").addEventListener("input", function () {
     clearTimeout(searchTimer);
@@ -1605,33 +1859,64 @@
 
   var TREE = "__taxonomy", EXPLORE = "__explore", HAS_TAXONOMY = false;
   var VIEWMAP = {};      // view key -> "state" | "metro" | "city" for views that have a map
+  // The views you move between all the time are tabs; every grouped view sits in one menu, by kind.
+  var SECTIONS = [["labels", "Labels"], ["serp", "Results pages"], ["needs", "User needs"], ["places", "Places"], ["core", "Other"]];
+  var VIEWS = [];
   function drawModes(views) {
     VIEWMAP = {};
     views.forEach(function (v) { if (v.map) VIEWMAP[v.key] = v.map; });
+    VIEWS = views;
     var box = el("modes");
-    var lastGroup = "core";
-    var all = [{ key: "", label: "Queries", group: "core" }];
-    if (HAS_TAXONOMY) all.push({ key: TREE, label: "Taxonomy", group: "core" });
-    all.push({ key: EXPLORE, label: "Explore", group: "core" });
-    all.concat(views).forEach(function (v) {
-      if ((v.group || "core") !== lastGroup) {          // related views sit together
-        var gap = document.createElement("span");
-        gap.className = "gap";
-        box.appendChild(gap);
-        lastGroup = v.group || "core";
-      }
+    box.innerHTML = "";
+    var tabs = [{ key: "", label: "Queries" }];
+    views.forEach(function (v) { if (v.key === "cluster") tabs.push({ key: v.key, label: v.label }); });
+    tabs.push({ key: EXPLORE, label: "Explore" });
+    var seg = document.createElement("div");
+    seg.className = "tabs"; seg.setAttribute("role", "group"); seg.setAttribute("aria-label", "Main views");
+    tabs.forEach(function (t) {
       var b = document.createElement("button");
-      b.className = "mode"; b.type = "button"; b.textContent = v.label;
-      b.setAttribute("aria-pressed", String(v.key === group));
-      b.addEventListener("click", function () {
-        group = v.key;
-        box.querySelectorAll(".mode").forEach(function (o) { o.setAttribute("aria-pressed", String(o === b)); });
-        sort = "volume"; dir = "desc";
-        el("headline").innerHTML = "";
-        buildGrid(); load(); explore();
-      });
-      box.appendChild(b);
+      b.type = "button"; b.textContent = t.label;
+      b.setAttribute("aria-pressed", String(t.key === group));
+      b.addEventListener("click", function () { setView(t.key); });
+      seg.appendChild(b);
     });
+    box.appendChild(seg);
+
+    var inTabs = tabs.map(function (t) { return t.key; }), known = SECTIONS.map(function (s) { return s[0]; });
+    var menu = (HAS_TAXONOMY ? [{ key: TREE, label: "Taxonomy", group: "labels" }] : [])
+      .concat(views.filter(function (v) { return inTabs.indexOf(v.key) < 0; }));
+    if (!menu.length) return;
+    var cur = menu.filter(function (v) { return v.key === group; })[0];
+    var pick = document.createElement("button");
+    pick.type = "button"; pick.className = "dd viewpick" + (cur ? " on" : "");
+    pick.setAttribute("aria-haspopup", "dialog"); pick.setAttribute("aria-expanded", "false");
+    pick.innerHTML = '<span class="dd-label"><span class="pre">Group by' + (cur ? ":</span> " + esc(cur.label) : "</span>") +
+                     "</span>" + CHEVRON;
+    if (cur) pick.title = "Group by: " + cur.label;
+    pick.addEventListener("click", function () {
+      if (pop && pop.anchor === pick) { closePop(); return; }
+      var items = [];
+      SECTIONS.forEach(function (s) {
+        var these = menu.filter(function (v) {
+          var g = known.indexOf(v.group) >= 0 ? v.group : "core";
+          return g === s[0];
+        });
+        if (!these.length) return;
+        items.push({ section: s[1] });
+        these.forEach(function (v) {
+          items.push({ label: v.label, on: v.key === group, pick: function () { setView(v.key); } });
+        });
+      });
+      listMenu(pick, items, "viewmenu", "Find a view…");
+    });
+    box.appendChild(pick);
+  }
+  function setView(key) {
+    if (key === group) return;
+    group = key;
+    sort = "volume"; dir = "desc";
+    el("headline").innerHTML = "";
+    drawModes(VIEWS); buildGrid(); load(); explore();
   }
 
   // ---------- boot ----------
@@ -1647,7 +1932,7 @@
     FIELDS.forEach(function (f) { byKey[f.key] = f; });
     document.title = s.title;
     el("title").textContent = s.title;
-    el("hdrCount").textContent = fmtN(s.total) + " queries · DuckDB-backed · all rows queryable";
+    el("hdrCount").textContent = fmtN(s.total) + " queries";
     if (!s.views.some(function (v) { return v.key === group; }) && !(group === TREE && HAS_TAXONOMY) && group !== EXPLORE) group = "";
     el("modes").innerHTML = "";
     drawModes(s.views);
@@ -1668,11 +1953,13 @@
   }
   fetch("/api/schema").then(function (r) { return r.json(); }).then(function (s) { boot(s, false); });
   el("reload").addEventListener("click", function () {
-    el("reload").textContent = "Reloading…";
+    var b = el("reload");
+    if (b.disabled) return;
+    b.disabled = true; b.classList.add("busy");
     fetch("/api/reload", { method: "POST" }).then(function (r) { return r.json(); }).then(function (s) {
-      el("reload").textContent = "Reload data";
       boot(s, true);
-    });
+    }).catch(function (e) { say("Error: " + e.message); })
+      .then(function () { b.disabled = false; b.classList.remove("busy"); });
   });
 })();
 </script>
