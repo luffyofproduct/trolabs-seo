@@ -1,6 +1,6 @@
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["duckdb", "fastapi", "uvicorn"]
+# dependencies = ["duckdb", "fastapi", "uvicorn", "gw-dsl-parser==0.1.49.1"]
 # ///
 """Query Explorer — the local app over a Query Explorer project.
 
@@ -11,22 +11,35 @@ clusters, low-competition flags, geography) and adds one field, one view and
 one distribution per label in the project's taxonomy.json. Filtering, sorting,
 aggregation and export are DuckDB queries, so every row stays queryable.
 
-The project database is copied into memory at start, so the pipeline can keep
-writing to it while the app is open; the Reload button picks up new data.
+The project is copied into a temporary DuckDB file at start (compressed on disk,
+read through DuckDB's buffer cache), so the pipeline can keep writing to its own
+database while the app is open; the Reload button picks up new data.
+
+A project can hold millions of queries. The browser never receives them: every
+sort, filter, search and aggregate runs here, one block of rows at a time.
 """
 
 import argparse
+import atexit
 import csv
 import gzip
 import io
 import json
 import math
+import os
+import re
+import shutil
+import signal
 import sys
+import tempfile
+import threading
+from collections import OrderedDict
 from pathlib import Path
 
 import duckdb
 import uvicorn
 from fastapi import FastAPI, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
 HERE = Path(__file__).resolve().parent
@@ -89,12 +102,65 @@ def _load_places() -> None:
 _load_places()
 
 app = FastAPI(title="Query Explorer")
-con = duckdb.connect()
+
+# ---- limits: what one response may carry, whatever the size of the project ----
+MAX_BLOCK = 1000          # rows per /api/query response
+VALUES_CAP = 200          # values listed per enum field; past it the picker searches the server
+COPY_CAP = 20_000         # queries the copy button puts on the clipboard
+CHART_CAP = 5000          # rows one chart query may return
+LONG_TEXT = 60            # a text column averaging more characters than this is prose, not a label
+GROUP_CACHE = 12          # grouped results kept ready for paging
+
+
+
+def _running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass
+    return True
+
+
+# The copy can be large, so it must not outlive the app. A server that was killed outright could
+# not remove its own; the folder carries its process id, and the next server to start removes it.
+for old in Path(tempfile.gettempdir()).glob("query-explorer-*-*"):
+    pid = old.name.split("-")[2]
+    if pid.isdigit() and not _running(int(pid)):
+        shutil.rmtree(old, ignore_errors=True)
+TMP = tempfile.mkdtemp(prefix=f"query-explorer-{os.getpid()}-")
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))      # so that the cleanup below runs on a plain kill too
+con = duckdb.connect(str(Path(TMP) / "rows.duckdb"))
+# The only file DuckDB may open is this project's database.
+con.execute("SET allowed_paths = [{}]".format(", ".join(
+    "'" + str(p).replace("'", "''") + "'" for p in (DB_PATH, f"{DB_PATH}.wal"))))
+con.execute("SET enable_external_access = false")
+
+
+@atexit.register
+def _cleanup() -> None:
+    con.close()
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+def cur():
+    """A connection for one request. Requests run in parallel and must not share one."""
+    return con.cursor()
+
+
 S: dict = {}          # the schema in force, rebuilt on every load
+LOCK = threading.RLock()                       # guards loading and the grouped-result cache
+GROUPED: OrderedDict = OrderedDict()           # (view, where, args) -> table holding that grouped result
 
 
 def load() -> None:
-    """Copy the project into memory as one wide `rows` table and derive the schema."""
+    with LOCK:
+        _load()
+
+
+def _load() -> None:
+    """Copy the project into one wide `rows` table and derive the schema."""
     tax_path = ROOT / "taxonomy.json"
     tax = json.loads(tax_path.read_text()) if tax_path.exists() else {"fields": []}
     label_fields = [f for f in tax.get("fields", []) if f.get("key")]
@@ -137,7 +203,7 @@ def load() -> None:
         pivots = "".join(f", max(value) FILTER (field = '{f['key']}') AS {f['key']}" for f in label_fields)
         label_cols = "".join(f", l.{f['key']}" for f in label_fields)
         con.execute(f"""
-            CREATE OR REPLACE TABLE rows AS
+            CREATE OR REPLACE TABLE rows_new AS
             WITH s AS (
                 SELECT query, string_agg(DISTINCT source, '+' ORDER BY source) AS sources,
                        string_agg(DISTINCT nullif(seed, ''), ' | ' ORDER BY nullif(seed, '')) AS seeds
@@ -171,6 +237,8 @@ def load() -> None:
             LEFT JOIN src.cluster_competition cc ON cc.cluster = c.cluster
             LEFT JOIN src.geo g USING (query) LEFT JOIN l USING (query)
             LEFT JOIN {needs} n ON n.cluster = coalesce(c.cluster, q.query)
+            -- stored in the app's default order, so rowid breaks ties and the default view needs no sort
+            ORDER BY q.volume DESC NULLS LAST, q.query
         """)
         con.execute("""
             CREATE OR REPLACE TABLE ranks AS
@@ -180,7 +248,9 @@ def load() -> None:
     finally:
         con.execute("DETACH src")
 
-    has = lambda col: con.execute(f"SELECT count({col}) FROM rows").fetchone()[0] > 0   # noqa: E731
+    probe = ["serp_features", "geo_match", "city", "state", "motivation", "nudge", "friction", "task"]
+    filled = dict(zip(probe, con.execute("SELECT " + ", ".join(f"count({c})" for c in probe) + " FROM rows_new").fetchone()))
+    has = lambda col: filled[col] > 0   # noqa: E731
     lab = [(f["key"], f["label"], f["key"], "enum" if f["type"] == "enum" else "text") for f in label_fields]
     multi = [f for f in label_fields if f["type"] == "multi"]
     # the taxonomy view draws the first enum label as a tree: category > subcategory > cluster
@@ -228,6 +298,26 @@ def load() -> None:
         ("metro_population", "Metro population", "metro_population", "num"),
         ("geo_match", "Geo match type", "geo_match", "enum"),
     ]
+    texts = [(k, col) for k, _, col, kind in fields if kind == "text"]
+    avg_len = con.execute("SELECT " + ", ".join(f"coalesce(avg(length({c})), 0)" for _, c in texts) + " FROM rows_new").fetchone()
+    long_text = {k for (k, _), n in zip(texts, avg_len) if n > LONG_TEXT}
+    # One lower-cased column for the search box: every field that holds words, except the long prose ones.
+    words = [col for k, _, col, kind in fields if kind in ("text", "enum") and k not in long_text]
+    con.execute(f"""CREATE OR REPLACE TABLE rows AS
+        SELECT *, lower(replace(concat_ws(chr(10), {", ".join(words)}), '_', ' ')) AS _search FROM rows_new""")
+    con.execute("DROP TABLE rows_new")
+    for name in GROUPED.values():
+        con.execute(f"DROP TABLE IF EXISTS {name}")
+    GROUPED.clear()
+    con.execute("CHECKPOINT")
+    # what the rule builder offers for an enum field: its commonest values, up to the cap
+    values = {}
+    for k, _, col, kind in fields:
+        if kind == "enum":
+            got = [r[0] for r in con.execute(f"SELECT {col} FROM rows WHERE {col} IS NOT NULL GROUP BY 1 "
+                                             f"ORDER BY count(*) DESC, 1 LIMIT {VALUES_CAP + 1}").fetchall()]
+            values[k] = (got[:VALUES_CAP], len(got) > VALUES_CAP)
+
     geo = has("geo_match") or has("city") or has("state")
     # query view columns: (key, label, sql, format, tooltip sql)
     qcols = [("query", "Query", "query", "text", None), ("cluster", "Cluster", "cluster", "dim", None),
@@ -243,6 +333,11 @@ def load() -> None:
               ("serp", "SERP", "serp_fetched", "bool",
                "'Top: ' || top_domains || coalesce(' · Features: ' || nullif(serp_features, ''), '')"
                " || coalesce(' · People also ask: ' || people_also_ask, '')")]
+    default_columns = [c[0] for c in qcols]
+    # every other field is there too, hidden until asked for
+    shown = {c[0] for c in qcols} | {c[2] for c in qcols}
+    qcols += [(k, label, col, {"num": "num", "bool": "bool"}.get(kind, "dim"), None)
+              for k, label, col, kind in fields if k not in shown and col not in shown]
 
     views = [("cluster", "Clusters", [("coalesce(cluster, '(no SERP yet)')", "cluster", "Cluster")])]
     for f in label_fields:
@@ -324,8 +419,9 @@ def load() -> None:
         if kind and geo:
             view_maps[key] = kind
 
-    S.clear()
-    S.update(
+    schema = dict(
+        long_text=long_text, values=values, default_columns=default_columns,
+        total=con.execute("SELECT count(*) FROM rows").fetchone()[0],
         view_maps=view_maps, view_groups=view_groups, view_sources=view_sources, tree_field=tree_field,
         fields_raw=label_fields,
         title=tax.get("title") or f"Query Explorer — {ROOT.parent.name}",
@@ -365,6 +461,8 @@ def load() -> None:
                        {"label": "Low-competition clusters", "field": "cluster_low_competition", "op": "is_true", "value": ""},
                        {"label": "Primary queries only", "field": "role", "op": "is", "value": "primary"}],
     )
+    S.clear()
+    S.update(schema)
 
 
 load()
@@ -382,16 +480,20 @@ TEXT_OPS = {
 NUM_OPS = {"eq": "=", "neq": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
 
 
-def rule_sql(rule: dict) -> tuple[str, list]:
-    """Compile one {field, op, value} rule into SQL + bound args."""
-    field = S["field_map"].get(rule.get("field"))
+def rule_sql(rule: dict, field_map: dict) -> tuple[str, list]:
+    """Compile one {field, op, value} rule into SQL + bound args. A rule may also be a
+    group of its own, {match, rules}."""
+    if "rules" in rule:
+        return group_sql(rule, field_map)
+    field = field_map.get(rule.get("field"))
     if not field:
         return "", []
     col, kind = field
     op, val = rule.get("op") or "", rule.get("value")
 
     if kind == "bool":
-        return {"is_true": (col, []), "is_false": (f"NOT coalesce({col}, false)", [])}.get(op, ("", []))
+        return {"is_true": (col, []), "is_false": (f"NOT coalesce({col}, false)", []),
+                "is_empty": (f"{col} IS NULL", []), "is_not_empty": (f"{col} IS NOT NULL", [])}.get(op, ("", []))
     if op == "is_empty":
         return (f"{col} IS NULL", []) if kind == "num" else (f"({col} IS NULL OR {col} = '')", [])
     if op == "is_not_empty":
@@ -417,19 +519,84 @@ def rule_sql(rule: dict) -> tuple[str, list]:
     return clause, argfn(str(val))
 
 
-def build_where(params: dict) -> tuple[str, list]:
-    try:
-        spec = json.loads(params.get("filters") or "{}")
-    except (json.JSONDecodeError, TypeError):
-        return "", []
+def group_sql(spec: dict, field_map: dict) -> tuple[str, list]:
+    """Compile {match: all|any, rules: [...]} into SQL + bound args."""
     joiner = " OR " if spec.get("match") == "any" else " AND "
     parts, args = [], []
     for r in spec.get("rules") or []:
-        clause, a = rule_sql(r)
+        clause, a = rule_sql(r, field_map)
         if clause:
             parts.append(f"({clause})")
             args += a
-    return (" WHERE " + joiner.join(parts), args) if parts else ("", [])
+    return joiner.join(parts), args
+
+
+# the table's column filters, in the names AG Grid gives them -> this app's operators
+GRID_OPS = {"contains": "contains", "notContains": "not_contains", "startsWith": "starts_with", "endsWith": "ends_with",
+            "blank": "is_empty", "notBlank": "is_not_empty", "is_true": "is_true", "is_false": "is_false"}
+GRID_TEXT_OPS = {**GRID_OPS, "equals": "is", "notEqual": "is_not"}
+GRID_NUM_OPS = {**GRID_OPS, "equals": "eq", "notEqual": "neq", "lessThan": "lt", "lessThanOrEqual": "lte",
+                "greaterThan": "gt", "greaterThanOrEqual": "gte", "inRange": "between"}
+
+
+def grid_rules(model: dict) -> dict:
+    """The table's filter model -> a rule group. Columns are ANDed; a column may hold several conditions."""
+    def one(key, f):
+        if f.get("conditions"):
+            return {"match": "any" if f.get("operator") == "OR" else "all", "rules": [one(key, c) for c in f["conditions"]]}
+        if f.get("filterType") == "number":
+            value = [f.get("filter"), f.get("filterTo")] if f.get("type") == "inRange" else f.get("filter")
+            return {"field": key, "op": GRID_NUM_OPS.get(f.get("type")), "value": value}
+        # labels are shown with spaces for underscores, so that is what people type
+        return {"field": key, "op": GRID_TEXT_OPS.get(f.get("type")), "value": str(f.get("filter") or "").replace("_", " ")}
+    return {"match": "all", "rules": [one(k, f) for k, f in model.items() if isinstance(f, dict)]}
+
+
+def grid_fields(cols: list) -> dict:
+    """[(key, sql, format)] -> the field map the table's filters compile against: what the cell shows."""
+    out = {}
+    for key, sql, fmt in cols:
+        kind = "num" if fmt in NUM_FORMATS else "bool" if fmt in ("bool", "flag") else "text"
+        out[key] = (f"replace({sql}, '_', ' ')" if kind == "text" else sql, kind)
+    return out
+
+
+NUM_FORMATS = {"vol", "num", "kd", "money", "pct", "pct1", "num1"}
+
+
+def _json(text) -> dict:
+    try:
+        v = json.loads(text or "{}")
+    except (json.JSONDecodeError, TypeError):
+        return {}
+    return v if isinstance(v, dict) else {}
+
+
+def build_where(params: dict, table: bool = True) -> tuple[str, list]:
+    """The one WHERE clause over `rows`: the rule builder, and (unless table=False) the filters and
+    search box of the Queries table, which narrow everything else the app shows."""
+    groups = [group_sql(_json(params.get("filters")), S["field_map"])]
+    if table:
+        groups.append(group_sql(grid_rules(_json(params.get("grid"))),
+                                grid_fields([(k, sql, fmt) for k, _, sql, fmt, _ in S["query_columns"]])))
+        groups.append(group_sql({"rules": [{"field": "_search", "op": "contains", "value": w.replace("_", " ")}
+                                           for w in (params.get("q") or "").split()]}, {"_search": ("_search", "text")}))
+    groups = [g for g in groups if g[0]]
+    return (" WHERE " + " AND ".join(f"({c})" for c, _ in groups), [x for _, a in groups for x in a]) if groups else ("", [])
+
+
+def build_group_where(params: dict, group: str) -> tuple[str, list]:
+    """The filters and search box of a grouped view's table, over the grouped result."""
+    cols = [(alias, f"g_{alias}", "text") for _, alias, _ in S["view_map"][group]] + \
+           [(key, f"a_{key}", fmt) for key, _, _, fmt, _ in group_aggregates(group)]
+    fmap = grid_fields(cols)
+    groups = [group_sql(grid_rules(_json(params.get("ggrid"))), fmap)]
+    texts = [k for k, (_, kind) in fmap.items() if kind == "text"]
+    for word in (params.get("gq") or "").split():
+        groups.append(group_sql({"match": "any", "rules": [{"field": k, "op": "contains", "value": word.replace("_", " ")}
+                                                           for k in texts]}, fmap))
+    groups = [g for g in groups if g[0]]
+    return (" WHERE " + " AND ".join(f"({c})" for c, _ in groups), [x for _, a in groups for x in a]) if groups else ("", [])
 
 
 def source_for(group: str, where: str) -> tuple[str, str]:
@@ -441,59 +608,152 @@ def source_for(group: str, where: str) -> tuple[str, str]:
 
 def tip_list(cond: str) -> str:
     """SQL for the top-20 queries (by volume) matching `cond`, as hover text."""
-    lst = f"list(query ORDER BY volume DESC NULLS LAST) FILTER ({cond})"
-    return (f"CASE WHEN count(*) FILTER ({cond}) > 20 "
-            f"THEN array_to_string(({lst})[1:20], ', ') || ' … +' || (count(*) FILTER ({cond}) - 20) || ' more' "
-            f"ELSE array_to_string({lst}, ', ') END")
+    return (f"array_to_string(arg_max(query, coalesce(volume, -1), 20) FILTER ({cond}), ', ')"
+            f" || CASE WHEN count(*) FILTER ({cond}) > 20 THEN ' … +' || (count(*) FILTER ({cond}) - 20) || ' more' ELSE '' END")
 
 
-def select_for(group: str, tips: bool = True):
-    """-> (select list, column specs, group-by clause, sortable map)."""
-    cols, parts, sortable = [], [], {}
+def group_aggregates(group: str) -> list:
+    return S["view_sources"].get(group, (None, None))[1] or S["aggregates"]
+
+
+def column_specs(group: str) -> list:
+    """What the table needs to know about each column of a view, before any row arrives."""
     if not group:
-        for key, label, sql, fmt, tip in S["query_columns"]:
-            spec = {"key": key, "label": label, "fmt": fmt}
-            parts.append(f"{sql} AS c_{key}")
-            sortable[key] = sql
-            cols.append(spec)
-            if tip and tips:
-                spec["tip"] = f"{key}__tip"
-                cols.append({"key": f"{key}__tip", "hidden": True})
-                parts.append(f"{tip} AS t_{key}")
-        return ", ".join(parts), cols, "", sortable
+        return [{"key": key, "label": label, "fmt": fmt, "default": key in S["default_columns"], "id": key == "query",
+                 **({"tip": f"{key}__tip"} if tip else {})} for key, label, _, fmt, tip in S["query_columns"]]
+    return [{"key": alias, "label": label, "fmt": "text", "default": True, "id": True} for _, alias, label in S["view_map"][group]] + \
+           [{"key": key, "label": label, "fmt": fmt, "default": True, "id": False, **({"tip": f"{key}__tip"} if tip else {})}
+            for key, label, _, fmt, tip in group_aggregates(group)]
+
+
+def with_tips(specs: list) -> list:
+    """The columns of a response: each column, followed by the hidden one that holds its hover text."""
+    out = []
+    for c in specs:
+        out.append({k: v for k, v in c.items() if k in ("key", "label", "fmt", "tip")})
+        if c.get("tip"):
+            out.append({"key": c["tip"], "hidden": True})
+    return out
+
+
+def query_order(sort: str, direction: str) -> str:
+    """ORDER BY for the Queries view. `rows` is stored by volume, highest first, then by name."""
+    sql = next((c[2] for c in S["query_columns"] if c[0] == sort), "volume")
+    return "ORDER BY rowid" if (sql, direction) == ("volume", "DESC") else f"ORDER BY {sql} {direction} NULLS LAST, rowid"
+
+
+def query_page(c, where: str, args: list, keys: list, sort: str, direction: str, limit: int, offset: int):
+    """One block of the Queries view. The sort runs over row ids only, so a block deep in a large
+    table costs the same as the first; the columns are then read for just those rows."""
+    cols = [x for x in S["query_columns"] if x[0] == "query" or x[0] in keys]
+    specs = with_tips([x for x in column_specs("") if x["key"] in {y[0] for y in cols}])
+    parts = []
+    for _, _, sql, _, tip in cols:
+        parts.append(sql)
+        if tip:
+            parts.append(tip)
+    ids = [r[0] for r in c.execute(f"SELECT rowid FROM rows {where} {query_order(sort, direction)} LIMIT ? OFFSET ?",
+                                   args + [limit, offset]).fetchall()]
+    if not ids:
+        return specs, []
+    got = {r[0]: list(r[1:]) for r in c.execute(
+        f"SELECT rowid, {', '.join(parts)} FROM rows WHERE rowid IN ({', '.join(map(str, ids))})").fetchall()}
+    return specs, [got[i] for i in ids]
+
+
+def grouped_table(c, group: str, where: str, args: list) -> str:
+    """The grouped result of a view over the filtered set, kept as a table so that paging, sorting
+    and filtering it never repeats the aggregation. Call with LOCK held."""
+    key = (group, where, json.dumps(args))
+    if key in GROUPED:
+        GROUPED.move_to_end(key)
+        return GROUPED[key]
     keys = S["view_map"][group]
-    for sql, alias, label in keys:
-        cols.append({"key": alias, "label": label, "fmt": "text"})
-        parts.append(f"{sql} AS g_{alias}")
-        sortable[alias] = f"g_{alias}"
-    for key, label, sql, fmt, tip in (S["view_sources"].get(group, (None, None))[1] or S["aggregates"]):
-        spec = {"key": key, "label": label, "fmt": fmt}
-        parts.append(f"{sql} AS a_{key}")
-        sortable[key] = f"a_{key}"
-        cols.append(spec)
-        if tip and tips:
-            spec["tip"] = f"{key}__tip"
-            cols.append({"key": f"{key}__tip", "hidden": True})
-            parts.append(f"{tip_list(tip)} AS t_{key}")
-    gb = " GROUP BY " + ", ".join(str(i + 1) for i in range(len(keys)))
-    return ", ".join(parts), cols, gb, sortable
+    nums = ", ".join(str(i + 1) for i in range(len(keys)))
+    select = ", ".join([f"{sql} AS g_{alias}" for sql, alias, _ in keys] +
+                       [f"{sql} AS a_{k}" for k, _, sql, _, _ in group_aggregates(group)])
+    src, w = source_for(group, where)
+    S["grouped_n"] = S.get("grouped_n", 0) + 1
+    name = f"grouped_{id(S['views'])}_{S['grouped_n']}"
+    c.execute(f"CREATE TABLE {name} AS SELECT {select} FROM {src} {w} GROUP BY {nums} ORDER BY {nums}", args)
+    GROUPED[key] = name
+    while len(GROUPED) > GROUP_CACHE:
+        c.execute(f"DROP TABLE {GROUPED.popitem(last=False)[1]}")
+    return name
+
+
+def grouped_order(group: str, sort: str, direction: str) -> str:
+    cols = {alias: f"g_{alias}" for _, alias, _ in S["view_map"][group]} | {k: f"a_{k}" for k, *_ in group_aggregates(group)}
+    return f"ORDER BY {cols.get(sort) or cols.get('volume') or cols['n']} {direction} NULLS LAST, rowid"
+
+
+def grouped_page(c, group: str, where: str, args: list, gwhere: str, gargs: list,
+                 sort: str, direction: str, limit: int, offset: int):
+    """-> (column specs, rows, groups shown, groups in all, largest value of each bar column)"""
+    specs = column_specs(group)
+    aggs = group_aggregates(group)
+    tips = [(k, tip) for k, _, _, _, tip in aggs if tip]
+    order = grouped_order(group, sort, direction)
+    keys = S["view_map"][group]
+    with LOCK:
+        name = grouped_table(c, group, where, args)
+        rows = c.execute(f"SELECT * FROM {name} {gwhere} {order} LIMIT ? OFFSET ?", gargs + [limit, offset]).fetchall()
+        shown = c.execute(f"SELECT count(*) FROM {name} {gwhere}", gargs).fetchone()[0]
+        total = c.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
+        top = {}
+        if any(k == "volume" for k, *_ in aggs):
+            top["volume"] = c.execute(f"SELECT max(a_volume) FROM {name} {gwhere}", gargs).fetchone()[0]
+        hover = {}
+        if tips and rows:                         # hover text is worked out for the groups in this block only
+            src, w = source_for(group, where)
+            on = " AND ".join(f"{sql} IS NOT DISTINCT FROM page.g_{alias}" for sql, alias, _ in keys)
+            names = ", ".join(f"page.g_{alias}" for _, alias, _ in keys)
+            hover = {r[:len(keys)]: r[len(keys):] for r in c.execute(
+                f"WITH page AS (SELECT * FROM {name} {gwhere} {order} LIMIT ? OFFSET ?) "
+                f"SELECT {names}, {', '.join(tip_list(t) for _, t in tips)} "
+                f"FROM {src} src JOIN page ON {on} {w} GROUP BY {names}", gargs + [limit, offset] + args).fetchall()}
+    out = []
+    for r in rows:
+        tip = dict(zip([k for k, _ in tips], hover.get(r[:len(keys)], [None] * len(tips))))
+        row = list(r[:len(keys)])
+        for (k, *_), v in zip(aggs, r[len(keys):]):
+            row.append(v)
+            if k in tip:
+                row.append(tip[k])
+        out.append(row)
+    return with_tips(specs), out, shown, total, top
 
 
 @app.get("/api/schema")
 def get_schema():
     fields = []
-    for key, label, col, kind in S["fields"]:
+    for key, label, _, kind in S["fields"]:
         f = {"key": key, "label": label, "type": kind}
         if kind == "enum":
-            f["values"] = [r[0] for r in con.execute(
-                f"SELECT {col} FROM rows WHERE {col} IS NOT NULL GROUP BY 1 ORDER BY count(*) DESC").fetchall()]
+            f["values"], f["more"] = S["values"][key]
         fields.append(f)
-    return {"title": S["title"], "fields": fields,
-            "views": [{"key": k, "label": label, "map": S["view_maps"].get(k), "group": S["view_groups"].get(k)}
-                      for k, label, _ in S["views"]],
+    return {"title": S["title"], "fields": fields, "columns": column_specs(""),
+            "views": [{"key": k, "label": label, "map": S["view_maps"].get(k), "group": S["view_groups"].get(k),
+                       "columns": column_specs(k)} for k, label, _ in S["views"]],
             "default_rules": S["default_rules"], "quick_filters": S["quick_filters"],
-            "taxonomy": bool(S["tree_field"]),
-            "total": con.execute("SELECT count(*) FROM rows").fetchone()[0]}
+            "taxonomy": bool(S["tree_field"]), "total": S["total"],
+            # Explore's field list, in Graphic Walker's terms: numbers to measure, everything else to break down by
+            "chart_fields": [{"fid": k, "name": label, "semanticType": "quantitative" if kind == "num" else "nominal",
+                              "analyticType": "measure" if kind == "num" else "dimension"}
+                             for k, label, _, kind in chart_fields()]}
+
+
+@app.get("/api/values")
+def get_values(field: str, q: str = ""):
+    """The values of one enum field that contain `q`, commonest first — the rule builder's picker
+    asks here for fields with more values than the schema lists."""
+    col, kind = S["field_map"].get(field, (None, None))
+    if kind != "enum":
+        return JSONResponse({"error": f"'{field}' has no list of values"}, status_code=400)
+    got = [r[0] for r in cur().execute(
+        f"SELECT {col} FROM rows WHERE contains(lower(replace({col}, '_', ' ')), ?) GROUP BY 1 "
+        f"ORDER BY count(*) DESC, 1 LIMIT {VALUES_CAP + 1}", [q.strip().lower().replace("_", " ")]).fetchall()]
+    return {"values": got[:VALUES_CAP], "more": len(got) > VALUES_CAP}
 
 
 @app.post("/api/reload")
@@ -503,27 +763,40 @@ def reload():
 
 
 @app.get("/api/query")
-def query(request: Request, limit: int = Query(100, le=1000), offset: int = 0,
-          sort: str = "volume", dir: str = "desc", group: str = ""):
+def query(request: Request, limit: int = Query(100, ge=0, le=MAX_BLOCK), offset: int = Query(0, ge=0),
+          sort: str = "volume", dir: str = "desc", group: str = "", parts: str = "all", cols: str = ""):
+    """One block of a view. `parts=rows` leaves out the summary and distributions, which a block
+    further down the same table does not change; `parts=overview` returns only those."""
     if group and group not in S["view_map"]:
         return JSONResponse({"error": f"unknown view '{group}'"}, status_code=400)
-    where, args = build_where(dict(request.query_params))
+    c, params = cur(), dict(request.query_params)
+    where, args = build_where(params)
     direction = "ASC" if dir == "asc" else "DESC"
-    select, cols, gb, sortable = select_for(group)
-    order = sortable.get(sort) or sortable.get("volume") or sortable.get("n")
-    src, w = source_for(group, where)
-    rows = con.execute(
-        f"SELECT {select} FROM {src} {w}{gb} ORDER BY {order} {direction} NULLS LAST, 1 LIMIT ? OFFSET ?",
-        args + [limit, offset]).fetchall()
-    if group:
-        keysql = ", ".join(sql for sql, _, _ in S["view_map"][group])
-        total = con.execute(f"SELECT count(*) FROM (SELECT {keysql} FROM {src} {w}{gb})", args).fetchone()[0]
-    else:
-        total = con.execute(f"SELECT count(*) FROM rows {where}", args).fetchone()[0]
-    srow = con.execute("SELECT " + ", ".join(sql for _, sql, _ in S["summary"]) + f" FROM rows {where}", args).fetchone()
-    return {"columns": cols, "rows": [list(r) for r in rows], "total": total,
-            "summary": [{"label": label, "value": v, "fmt": fmt} for (label, _, fmt), v in zip(S["summary"], srow)],
-            "distributions": distributions(where, args)}
+    out = {}
+    if parts != "overview":
+        if group:
+            gwhere, gargs = build_group_where(params, group)
+            specs, rows, shown, total, top = grouped_page(c, group, where, args, gwhere, gargs, sort, direction, limit, offset)
+            out.update(columns=specs, rows=rows, total=shown, unfiltered=total, max=top)
+        else:
+            keys = [k for k in cols.split(",") if k] or S["default_columns"]
+            specs, rows = query_page(c, where, args, keys, sort, direction, limit, offset)
+            out.update(columns=specs, rows=rows,
+                       total=c.execute(f"SELECT count(*) FROM rows {where}", args).fetchone()[0])
+    if parts != "rows":
+        # the filter runs once; the summary and each distribution then read only the columns they need
+        need = dict.fromkeys(["cluster", "volume", "difficulty", "cpc", "serp_fetched", "low_competition",
+                              "cluster_low_competition"] + [S["field_map"][k][0] for k, _ in S["distributions"]])
+        c.execute(f"CREATE OR REPLACE TEMP TABLE hits AS SELECT {', '.join(need)} FROM rows {where}", args)
+        srow = c.execute("SELECT " + ", ".join(sql for _, sql, _ in S["summary"]) + " FROM hits").fetchone()
+        base, bargs = build_where(params, table=False)
+        out.update(
+            summary=[{"label": label, "value": v, "fmt": fmt} for (label, _, fmt), v in zip(S["summary"], srow)],
+            distributions=distributions(c),
+            # how many queries the rule builder alone lets through, and how many the table's filters leave
+            queries={"shown": srow[0], "of": c.execute(f"SELECT count(*) FROM rows {base}", bargs).fetchone()[0]})
+        c.close()                                 # takes `hits` with it
+    return out
 
 
 @app.get("/api/tree")
@@ -536,14 +809,20 @@ def tree(request: Request):
     k = f["key"]
     sub = f"{k}_sub" if f.get("tree") else None
     where, args = build_where(dict(request.query_params))
-    rows = con.execute(f"""
-        SELECT coalesce({k}, ''), {f"coalesce({sub}, '')" if sub else "''"}, coalesce(cluster, query),
-               count(*), coalesce(sum(volume), 0), count(*) FILTER (low_competition), count(low_competition)
-        FROM rows {where} GROUP BY 1, 2, 3""", args).fetchall()
+    per_cluster = f"""
+        WITH c AS (SELECT coalesce({k}, '') AS cat, {f"coalesce({sub}, '')" if sub else "''"} AS sb,
+                          coalesce(cluster, query) AS cl, count(*) AS n, coalesce(sum(volume), 0) AS vol,
+                          count(*) FILTER (low_competition) AS low, count(low_competition) AS assessed
+                   FROM rows {where} GROUP BY 1, 2, 3)"""
+    c = cur()
+    leaves = c.execute(f"{per_cluster} SELECT cat, sb, count(*), sum(n), sum(vol), sum(low), sum(assessed) FROM c "
+                       "GROUP BY 1, 2 ORDER BY sum(vol) DESC, 1, 2", args).fetchall()
+    items = c.execute(f"{per_cluster} SELECT cat, sb, cl, n, vol, low FROM c QUALIFY row_number() OVER "
+                      "(PARTITION BY cat, sb ORDER BY vol DESC, n DESC, cl) <= 25 ORDER BY vol DESC, n DESC, cl", args).fetchall()
 
     def blank(name, description=""):
         return {"name": name, "description": description, "n": 0, "clusters": 0, "volume": 0,
-                "low": 0, "assessed": 0, "items": [], "children": []}
+                "low": 0, "assessed": 0, "items": [], "more": 0, "children": []}
 
     nodes, index = [], {}
     for v in f.get("values", []):
@@ -556,7 +835,7 @@ def tree(request: Request):
             index[(v["value"], x["value"])] = child
         nodes.append(node)
         index[(v["value"], "")] = node
-    for cat, sb, cluster, n, vol, low, assessed in rows:
+    for cat, sb, clusters, n, vol, low, assessed in leaves:
         if (cat, "") not in index:                       # unlabeled, or a value no longer in the taxonomy
             index[(cat, "")] = blank(cat or "(unlabeled)")
             nodes.append(index[(cat, "")])
@@ -568,18 +847,104 @@ def tree(request: Request):
             index[(cat, sb)] = leaf
         for node in ([top] if leaf is top else [top, leaf]):
             node["n"] += n
-            node["clusters"] += 1
+            node["clusters"] += clusters
             node["volume"] += vol
             node["low"] += low
             node["assessed"] += assessed
-        leaf["items"].append({"name": cluster, "n": n, "volume": vol, "low": low})
-    for node in index.values():
-        node["items"].sort(key=lambda i: (-i["volume"], -i["n"], i["name"]))
-        node["more"] = max(0, len(node["items"]) - 25)
-        node["items"] = node["items"][:25]
+        leaf["more"] = max(0, clusters - 25)
+    for cat, sb, cluster, n, vol, low in items:
+        index[(cat, sb)]["items"].append({"name": cluster, "n": n, "volume": vol, "low": low})
     return {"field": k, "sub_field": sub, "label": f["label"],
             "sub_label": next((x["label"] for x in S["fields_raw"] if x.get("sub_of") == k), "Subcategory"),
             "total_volume": sum(n["volume"] for n in nodes), "total_n": sum(n["n"] for n in nodes), "nodes": nodes}
+
+
+# ---- Explore: Graphic Walker asks its questions here, and DuckDB answers them ----
+
+CHART_TYPES = {"num": "number", "bool": "bool"}
+
+
+def chart_fields() -> list:
+    """The fields Explore offers: all but the long prose ones, which no axis can show."""
+    return [f for f in S["fields"] if f[0] not in S["long_text"]]
+
+
+class _Parser:
+    """Graphic Walker's query payload -> SQL, by Kanaries' own gw-dsl-parser (a WASM module)."""
+
+    def __init__(self):
+        self.parser, self.calls, self.lock = None, 0, threading.Lock()
+
+    def sql(self, table: str, payload: dict, meta: list) -> str:
+        with self.lock:
+            # Each call leaves an instance behind in the module's store, and a store holds 10,000.
+            if self.parser is None or self.calls >= 1000:
+                from gw_dsl_parser.core import DslToSqlWasm      # loaded on first use: the rest of the app starts without it
+                self.parser, self.calls = DslToSqlWasm(), 0
+            self.calls += 1
+            sql = self.parser.get_sql_from_payload(table, payload, {table: meta})
+        # The parser reports a payload it cannot handle by returning the message in place of SQL.
+        if not sql.lstrip().upper().startswith(("SELECT", "WITH")):
+            raise ValueError(f"gw-dsl-parser cannot turn this into SQL: {sql}")
+        # distinctCount compares every field with a text placeholder, which DuckDB refuses for numbers.
+        sql = re.sub(r"""IFNULL\(("(?:[^"]|"")+"), 'kanaries__empty'\)""", r"IFNULL(CAST(\1 AS VARCHAR), 'kanaries__empty')", sql)
+        found = duckdb.extract_statements(sql)
+        if len(found) != 1 or found[0].type != duckdb.StatementType.SELECT:
+            raise ValueError("only a single SELECT may run here")
+        return sql
+
+
+PARSER = _Parser()
+
+
+def _plain(v):
+    """A value as Graphic Walker expects it in JSON."""
+    if isinstance(v, float):
+        return v if math.isfinite(v) else None
+    if v is None or isinstance(v, (bool, int, str)):
+        return v
+    if isinstance(v, (list, tuple)):
+        return [_plain(x) for x in v]
+    return float(v) if hasattr(v, "as_tuple") else str(v)
+
+
+@app.post("/api/compute")
+async def compute(request: Request):
+    """One Graphic Walker query over the filtered set. The browser gets the answer, never the rows
+    behind it. An answer of more than CHART_CAP rows is cut, and the response says how."""
+    # a JSON body cannot be sent here by another site without this server's consent, which it never gives
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/json":
+        return JSONResponse({"error": "send application/json"}, status_code=415)
+    payload, params = await request.json(), dict(request.query_params)
+    return await run_in_threadpool(_compute, payload, params)
+
+
+def _compute(payload: dict, params: dict):
+    fields = chart_fields()
+    where, args = build_where(params)
+    c = cur()
+    try:
+        sql = PARSER.sql("chart_rows", payload, [{"key": k, "type": CHART_TYPES.get(kind, "string")} for k, _, _, kind in fields])
+        rows_cte = f"WITH chart_rows AS (SELECT {', '.join(f'{col} AS {k}' for k, _, col, _ in fields)} FROM rows {where})"
+        c.execute(f"{rows_cte} {sql}", args)
+        names = [d[0] for d in c.description]
+        got, capped = c.fetchmany(CHART_CAP + 1), None
+        if len(got) > CHART_CAP:
+            total = c.execute(f"{rows_cte} SELECT count(*) FROM ({sql})", args).fetchone()[0]
+            ops = [q for step in payload["workflow"] if step.get("type") == "view" for q in step["query"]]
+            if ops and ops[-1]["op"] == "aggregate" and ops[-1].get("measures"):
+                # keep the groups that matter most to the chart
+                by = ops[-1]["measures"][0]["asFieldKey"].replace('"', '""')
+                got = c.execute(f'{rows_cte} SELECT * FROM ({sql}) ORDER BY "{by}" DESC NULLS LAST LIMIT {CHART_CAP}', args).fetchall()
+                capped = {"kept": CHART_CAP, "of": total, "how": "largest"}
+            else:
+                got = c.execute(f"{rows_cte} SELECT * FROM ({sql}) USING SAMPLE reservoir({CHART_CAP} ROWS) REPEATABLE (1)", args).fetchall()
+                capped = {"kept": CHART_CAP, "of": total, "how": "sample"}
+    except (ValueError, duckdb.Error) as e:
+        return JSONResponse({"error": str(e).split("\n\n")[0]}, status_code=400)
+    finally:
+        c.close()
+    return JSONResponse({"rows": [dict(zip(names, map(_plain, r))) for r in got], "capped": capped})
 
 
 @app.get("/api/states")
@@ -598,11 +963,12 @@ def map_data(request: Request, group: str = ""):
     place = {"state": "state", "metro": "metro", "city": "city"}[kind]
     keys = "city, state" if kind == "city" else place
     cond = f"{place} IS NOT NULL" if not where else f"({where[7:]}) AND {place} IS NOT NULL"
-    rows = con.execute(f"""
+    c = cur()
+    rows = c.execute(f"""
         SELECT {keys}, count(*) AS n, coalesce(sum(volume), 0) AS volume,
                count(*) FILTER (low_competition) AS low, count(low_competition) AS assessed
         FROM rows WHERE {cond} GROUP BY {keys} ORDER BY volume DESC, n DESC""", args).fetchall()
-    total = con.execute(f"SELECT count(*), coalesce(sum(volume), 0) FROM rows {where}", args).fetchone()
+    total = c.execute(f"SELECT count(*), coalesce(sum(volume), 0) FROM rows {where}", args).fetchone()
     items, unplaced = [], 0
     for r in rows:
         if kind == "city":
@@ -625,54 +991,74 @@ def map_data(request: Request, group: str = ""):
             "placed_volume": sum(i["volume"] for i in items), "total_volume": total[1]}
 
 
-def distributions(where: str, args: list) -> list:
+def distributions(c) -> list:
     """Top-N breakdown per dimension over the filtered set, plus an 'other' bucket."""
     out = []
     for key, topn in S["distributions"]:
         col = S["field_map"][key][0]
-        rows_ = con.execute(f"SELECT coalesce({col}, '(none)'), count(*), sum(volume) FROM rows {where} "
-                            "GROUP BY 1 ORDER BY 2 DESC, 1", args).fetchall()
-        items = [{"k": r[0], "n": r[1], "vol": r[2] or 0} for r in rows_[:topn]]
-        if len(rows_) > topn:
-            items.append({"k": f"{len(rows_) - topn} other", "other": True,
-                          "n": sum(r[1] for r in rows_[topn:]), "vol": sum((r[2] or 0) for r in rows_[topn:])})
-        out.append({"field": key, "label": S["labels"][key], "total": sum(r[1] for r in rows_),
-                    "distinct": len(rows_), "items": items})
+        rows_ = c.execute(
+            f"WITH g AS (SELECT coalesce({col}, '(none)') AS k, count(*) AS n, coalesce(sum(volume), 0) AS vol FROM hits GROUP BY 1) "
+            f"SELECT k, n, vol, count(*) OVER (), sum(n) OVER (), sum(vol) OVER () FROM g ORDER BY n DESC, k LIMIT {topn}").fetchall()
+        distinct, total, volume = rows_[0][3:] if rows_ else (0, 0, 0)
+        items = [{"k": r[0], "n": r[1], "vol": r[2]} for r in rows_]
+        if distinct > topn:
+            items.append({"k": f"{distinct - topn} other", "other": True,
+                          "n": total - sum(r[1] for r in rows_), "vol": volume - sum(r[2] for r in rows_)})
+        out.append({"field": key, "label": S["labels"][key], "total": total, "distinct": distinct, "items": items})
     return out
 
 
 @app.get("/api/queries")
 def queries_text(request: Request, sort: str = "volume", dir: str = "desc"):
-    """The full filtered query list as plain text — feeds the copy button."""
+    """The filtered query list as plain text, up to COPY_CAP — feeds the copy button. The headers
+    say how many there are in all, so the page can tell the user when the list was cut."""
     where, args = build_where(dict(request.query_params))
-    _, _, _, sortable = select_for("")
-    direction = "ASC" if dir == "asc" else "DESC"
-    rows_ = con.execute(f"SELECT query FROM rows {where} ORDER BY {sortable.get(sort, 'volume')} "
-                        f"{direction} NULLS LAST, 1", args).fetchall()
-    return PlainTextResponse("\n".join(r[0] for r in rows_))
+    c = cur()
+    total = c.execute(f"SELECT count(*) FROM rows {where}", args).fetchone()[0]
+    rows_ = c.execute(f"SELECT query FROM rows {where} {query_order(sort, 'ASC' if dir == 'asc' else 'DESC')} LIMIT {COPY_CAP}",
+                      args).fetchall()
+    return PlainTextResponse("\n".join(r[0] for r in rows_),
+                             headers={"X-Total-Queries": str(total), "X-Copied-Queries": str(len(rows_))})
 
 
 @app.get("/api/export")
 def export(request: Request, sort: str = "volume", dir: str = "desc", group: str = ""):
-    """The full filtered set as CSV — not just the visible page."""
+    """The full filtered set as CSV — every row and column, written out as it is read."""
     if group and group not in S["view_map"]:
         return JSONResponse({"error": f"unknown view '{group}'"}, status_code=400)
-    where, args = build_where(dict(request.query_params))
+    params = dict(request.query_params)
+    where, args = build_where(params)
     direction = "ASC" if dir == "asc" else "DESC"
-    select, cols, gb, sortable = select_for(group, tips=False)
+    c = cur()
     if group:
-        src, w = source_for(group, where)
-        sql = f"SELECT {select} FROM {src} {w}{gb} ORDER BY {sortable.get(sort, 'a_volume')} {direction} NULLS LAST, 1"
-        header = [c["key"] for c in cols]
+        gwhere, gargs = build_group_where(params, group)
+        with LOCK:                                # a copy of its own: the cached one may be dropped while this streams
+            name = grouped_table(c, group, where, args)
+            c.execute(f"CREATE TEMP TABLE export_rows AS SELECT * FROM {name} {gwhere} {grouped_order(group, sort, direction)}", gargs)
+        c.execute("SELECT * FROM export_rows")
+        header = [x["key"] for x in column_specs(group)]
     else:
-        sql = f"SELECT * FROM rows {where} ORDER BY {sortable.get(sort, 'volume')} {direction} NULLS LAST, 1"
-        header = None
-    rel = con.execute(sql, args)
-    buf = io.StringIO()
-    w = csv.writer(buf)
-    w.writerow(header or [d[0] for d in rel.description])
-    w.writerows(rel.fetchall())
-    return StreamingResponse(iter([buf.getvalue()]), media_type="text/csv", headers={
+        order = query_order(sort, direction)
+        # rows are stored in the default order, so that export is a plain scan and starts at once
+        c.execute(f"SELECT * EXCLUDE (_search) FROM rows {where} {'' if order == 'ORDER BY rowid' else order}", args)
+        header = [d[0] for d in c.description]
+
+    def lines():
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(header)
+        try:
+            while True:
+                chunk = c.fetchmany(2000)
+                w.writerows(chunk)
+                yield buf.getvalue()
+                buf.seek(0)
+                buf.truncate()
+                if not chunk:
+                    return
+        finally:
+            c.close()
+    return StreamingResponse(lines(), media_type="text/csv", headers={
         "Content-Disposition": f'attachment; filename="queries_{group or "all"}.csv"'})
 
 
@@ -682,6 +1068,5 @@ def index():
 
 
 if __name__ == "__main__":
-    n = con.execute("SELECT count(*) FROM rows").fetchone()[0]
-    print(f"\n  {S['title']} — {n:,} queries\n  http://127.0.0.1:{ARGS.port}\n")
+    print(f"\n  {S['title']} — {S['total']:,} queries\n  http://127.0.0.1:{ARGS.port}\n")
     uvicorn.run(app, host="127.0.0.1", port=ARGS.port, log_level="warning")
